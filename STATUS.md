@@ -38,6 +38,7 @@ priority_tasks:
 ## Current Focus
 - **❄️ FROZEN (`NODE-004`):** `human-money-node` is frozen and no longer used as the Layer-2 backend by `humoco-proto`, `human-money-core`, or `human-money-app`.
 - Layer-2 double-spend protection is now implemented via voucher-pinned `LockCommittee` Sync-Locks on `humoco-sync` servers (see [`../docs/concepts/sync_double_spend_schutz_plan.md`](../docs/concepts/sync_double_spend_schutz_plan.md)).
+- Future reactivation of HMNN is governed by [`../docs/adrs/001-layer2-anchor-extensibility-hmnn.md`](../docs/adrs/001-layer2-anchor-extensibility-hmnn.md): a reactivated node network must adopt `humoco-proto`'s canonical 605-byte `LockEntry`, `CausalOutputProof`, and `LockReceipt` primitives and pass the objective operator-base reactivation gate.
 - Existing code in `crates/humoco-sim-core` and `crates/humoco-node` is intentionally preserved as architectural reference without deleting code.
 
 ## Recent Milestones

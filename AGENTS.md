@@ -1,8 +1,10 @@
 # 🧠 HuMoCo Layer 2 – Master Architecture, Coding Rules & System Context
 
+> **❄️ FROZEN (`NODE-004`) — DO NOT RE-ATTACH LEGACY WIRE FORMAT:** `human-money-node` is frozen in favor of `humoco-sync` Sync-Locks (`LockCommittee`). Do NOT re-wire its legacy BLAKE3 / `state_hash` ingress format into `human-money-core` or `human-money-app`, and do NOT revive `NODE-002` against the legacy format. Any future reactivation MUST follow [`../docs/adrs/001-layer2-anchor-extensibility-hmnn.md`](../docs/adrs/001-layer2-anchor-extensibility-hmnn.md) (converging onto `humoco-proto`'s canonical 605-byte `LockEntry`, `CausalOutputProof`, and `LockReceipt` primitives once the operator-base gate is met).
+
 > **Credo:** *"In decentralization there is no trust, only mathematical proofs."*  
 > **Doctrine:** *"Subtraction before Construction – Perfection is achieved when there is nothing left to remove."*  
-> **Status:** Consensus core & daemon (`crates/humoco-sim-core` & `crates/humoco-node`) — **Pre-Launch (Network NOT live yet).**  
+> **Status:** Consensus core & daemon (`crates/humoco-sim-core` & `crates/humoco-node`) — **Frozen (`NODE-004`, Pre-Launch).**  
 > **Pre-Launch Policy (Non-Negotiable):** Zero backwards compatibility is required. Breaking changes to wire formats, `redb` tables, configs, CLI flags, and DTOs are explicitly allowed and preferred (*Subtraction before Construction*). Never add or retain `v1`/`v2` dual paths, legacy fallbacks, or migration shims.  
 > **Mandatory Audit & Cleanup Duty:** When reviewing, auditing, refactoring, or extending code, agents MUST actively identify and **completely delete** obsolete structures, superseded wire branches (`v1`/`v2` switches, `is_legacy`), legacy storage tables, fallback parsers, and migration shims rather than preserving backwards compatibility.
 

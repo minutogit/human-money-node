@@ -1,3 +1,7 @@
+//! **FROZEN (`NODE-004`):** Preserved as architectural reference; active Layer-2 uses `humoco-sync` Sync-Locks.
+//! Future reactivation must converge onto `humoco-proto`'s canonical `LockEntry` / `CausalOutputProof` / `LockReceipt`
+//! per `docs/adrs/001-layer2-anchor-extensibility-hmnn.md` rather than re-attaching the legacy BLAKE3 ingress.
+
 #![forbid(unsafe_code)]
 
 pub mod alert;

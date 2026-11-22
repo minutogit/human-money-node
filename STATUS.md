@@ -1,9 +1,9 @@
 ---
 project: human-money-node
-version: "0.1.1"
+version: "0.1.3"
 phase: "frozen"
 health: "frozen"
-last_updated: "2026-11-17"
+last_updated: "2026-11-22"
 blocks: []
 blocked_by: []
 priority_tasks:
@@ -36,10 +36,9 @@ priority_tasks:
 # Human Money Node — Status
 
 ## Current Focus
-- **❄️ FROZEN (`NODE-004`):** `human-money-node` is frozen and no longer used as the Layer-2 backend by `humoco-proto`, `human-money-core`, or `human-money-app`.
-- Layer-2 double-spend protection is now implemented via voucher-pinned `LockCommittee` Sync-Locks on `humoco-sync` servers (see [`../docs/concepts/sync_double_spend_schutz_plan.md`](../docs/concepts/sync_double_spend_schutz_plan.md)).
-- Future reactivation of HMNN is governed by [`../docs/adrs/001-layer2-anchor-extensibility-hmnn.md`](../docs/adrs/001-layer2-anchor-extensibility-hmnn.md): a reactivated node network must adopt `humoco-proto`'s canonical 605-byte `LockEntry`, `CausalOutputProof`, and `LockReceipt` primitives and pass the objective operator-base reactivation gate.
-- Existing code in `crates/humoco-sim-core` and `crates/humoco-node` is intentionally preserved as architectural reference without deleting code.
+- **❄️ FROZEN FOR LAUNCH (`NODE-004`) — Strategic Worldwide Upgrade Path:** `human-money-node` is frozen for launch while online Layer-2 double-spend protection launches via voucher-pinned `LockCommittee` Sync-Locks on `humoco-sync` servers (see [`../docs/concepts/sync_double_spend_schutz_plan.md`](../docs/concepts/sync_double_spend_schutz_plan.md)).
+- Rather than abandoned, HMNN is deliberately preserved as a mature **optional strategic upgrade path** for effortless **worldwide** double-spend protection if an independent operator base establishes itself later ([`../docs/adrs/001-layer2-anchor-extensibility-hmnn.md`](../docs/adrs/001-layer2-anchor-extensibility-hmnn.md)): a reactivated node network must adopt `humoco-proto`'s canonical 605-byte `LockEntry`, `CausalOutputProof`, and `LockReceipt` primitives over a distinct opaque `Voucher.layer2_anchor` domain tag.
+- Existing code in `crates/humoco-sim-core` and `crates/humoco-node` remains intact on disk as architectural reference.
 
 ## Recent Milestones
 - [x] **Phase 0**: Mathematical foundation & simulation core (70+ unit/integration tests)

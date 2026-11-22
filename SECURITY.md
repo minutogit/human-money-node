@@ -47,7 +47,7 @@ git diff v0.1.0..v0.2.0 > update_diff.txt
 *(Alternatively, open the link `https://github.com/humoco/human-money-node/compare/v0.1.0...v0.2.0` directly in your browser on GitHub.)*
 
 #### Step 2: Pass the prompt to your AI
-Copy the following prompt along with the contents of `update_diff.txt` into your AI (detailed template see [`prompts/17_update_and_supply_chain_verification.md`](prompts/17_update_and_supply_chain_verification.md)):
+Copy the following prompt along with the contents of `update_diff.txt` into your AI (detailed template see [`prompts/archive/17_update_and_supply_chain_verification.md`](prompts/archive/17_update_and_supply_chain_verification.md)):
 
 > *"Analyze this Git code diff of a decentralized HuMoCo consensus node. Critically review it for the following security risks:*  
 > *1. Are there any new, unexpected outbound network connections, URLs, or telemetry?*  

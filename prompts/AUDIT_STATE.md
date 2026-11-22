@@ -1,7 +1,7 @@
 # 🧠 HuMoCo Quality Review & Coverage Ledger
 
 > **Doctrine:** *"Subtraction before Construction – One Universal Loop, 100% Module Coverage."*  
-> **Status:** Active coverage ledger for `prompts/AUDIT_LOOP.md`.
+> **Status:** ❄️ **FROZEN / ARCHIVED (`NODE-004`)** — historical coverage ledger for `prompts/AUDIT_LOOP.md` (paused while `human-money-node` remains frozen as strategic future upgrade path).
 
 ---
 

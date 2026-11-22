@@ -1,7 +1,8 @@
 # 🗺️ HuMoCo Layer 2 — Production Roadmap & Phase Plan
 
+> **❄️ FROZEN (`NODE-004`) — ARCHIVED:** `human-money-node` is frozen for launch (replaced by `humoco-sync` Sync-Lock committees for launch, preserved as an optional strategic worldwide upgrade path under `../docs/adrs/001-layer2-anchor-extensibility-hmnn.md`). Legacy unchecked items `7.3`–`7.4` below are superseded by `CORE-020` / `APP-070`.
 > **Credo:** *"In decentralization there is no trust, only mathematical proofs."*  
-> **Status:** 🎉 **100% APPROVED** (All phases 0 through 6 fully implemented, tested, and benchmarked).
+> **Status:** Phases 0–6 complete & frozen (`NODE-004`).
 
 ---
 

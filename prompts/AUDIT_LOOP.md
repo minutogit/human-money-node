@@ -1,5 +1,6 @@
 # 🔄 HuMoCo Universal Quality & Specification Conformance Loop
 
+> **❄️ FROZEN (`NODE-004`) — PAUSED / ARCHIVED:** `human-money-node` is frozen for launch (strategic worldwide L2 upgrade path per `../docs/adrs/001-layer2-anchor-extensibility-hmnn.md`). Do **not** run this loop or modify `crates/` unless the maintainer explicitly lifts the freeze.
 > **Doctrine:** *"Subtraction before Construction – One Single Review Loop, 100% Module Coverage."*  
 > **Target Scope:** 100% of workspace code (`crates/`) covered via 9 deterministic slices in `prompts/AUDIT_STATE.md`.
 

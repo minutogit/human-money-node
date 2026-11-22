@@ -4,10 +4,10 @@
 > **Doctrine:** *"Subtraction before Construction – No I/O on the Hot Path – Strict 409 Collision Semantics"*
 
 > [!WARNING]
-> **❄️ Project Status: Frozen (Superseded by `humoco-sync` Lock Channel)**  
-> As of `NODE-004` (2026-11-17), `human-money-node` is **frozen** and no longer actively depended on by [`human-money-core`](../human-money-core/) or [`human-money-app`](../human-money-app/). Online Layer-2 double-spend protection now uses voucher-pinned `LockCommittee` sets hosted on [`humoco-sync`](../humoco-sync/) servers (see [`docs/concepts/sync_double_spend_schutz_plan.md`](../docs/concepts/sync_double_spend_schutz_plan.md)). All crates and tests here are intentionally preserved as historical reference.
+> **❄️ Project Status: Frozen for Launch (`NODE-004`) — Strategic Upgrade Path (`ADR-001`)**  
+> `human-money-node` is **frozen for launch** in favor of voucher-pinned `LockCommittee` sets hosted on [`humoco-sync`](../humoco-sync/) servers (see [`docs/concepts/sync_double_spend_schutz_plan.md`](../docs/concepts/sync_double_spend_schutz_plan.md)). Rather than abandoned, HMNN is deliberately preserved as an **optional strategic upgrade path** for effortless **worldwide** double-spend protection if a broad independent operator network forms later (governed by [`ADR-001`](../docs/adrs/001-layer2-anchor-extensibility-hmnn.md)).
 
-Human Money Node was designed as an asynchronous **Collision Lock Registry** (Chain of Authority / Layer 2 for Human Money) prior to the `humoco-sync` Lock Channel pivot. Its implementation remains intact on disk for architectural reference.
+Human Money Node was built as an asynchronous **Collision Lock Registry** (Layer 2 for Human Money) prior to the `humoco-sync` Sync-Lock launch decision. All crates and tests remain intact on disk as architectural reference and future upgrade foundation.
 
 ---
 
@@ -81,7 +81,7 @@ In HuMoCo there are **no automatic updates and no remote code execution**. The n
 * **No Auto-Update:** Updates are never executed in the background. The operator decides.
 * **2-Minute AI Audit:** Before applying an update, any operator (even without programming knowledge) can have an AI review the Git diff. A complete guide with a ready-made prompt is available at:
   * 📖 **[`SECURITY.md`](SECURITY.md)** – Security policy & threat model.
-  * 🤖 **[`prompts/17_update_and_supply_chain_verification.md`](prompts/17_update_and_supply_chain_verification.md)** – Copy-paste prompt for Claude, ChatGPT & Gemini.
+  * 🤖 **[`prompts/archive/17_update_and_supply_chain_verification.md`](prompts/archive/17_update_and_supply_chain_verification.md)** – Copy-paste prompt for Claude, ChatGPT & Gemini.
 * **Quorum Immunity (14/20):** Even if malicious updates run on individual nodes, the 14/20 quorum prevents forged locks. Double-spenders are slashed on Layer 1 via `EquivocationProof`.
 
 ---
@@ -117,6 +117,9 @@ human-money-node/
 │   │   ├── src/             # BLAKE3 domain tags, WireHeader, RamIndex, quotas
 │   │   └── tests/           # 17 deterministic specification test suites
 │   │
+│   ├── humoco-proto/        # Frozen legacy v0.1.0 BLAKE3 snapshot (NOT live ../humoco-proto)
+│   ├── clap_complete/       # Vendored shell completion crate
+│   │
 │   └── humoco-node/         # Real production daemon
 │       ├── src/
 │       │   ├── daemon.rs    # Tokio runtime & graceful lifecycle
@@ -124,13 +127,13 @@ human-money-node/
 │       │   ├── storage/     # redb ACID engine, DualTierEngine & async flush
 │       │   ├── network/     # Quinn QUIC P2P transport, TLS 1.3 & PeerManager
 │       │   ├── ingress/     # 3-tier access control (VIP quota, F2F, BLAKE3 PoW)
-│       │   ├── api/         # Axum REST server (/v1/lock, /v1/sync, /metrics)
-│       │   └── control/     # UNIX Domain Socket IPC (/tmp/humoco.sock)
+│       │   ├── api/         # Axum REST server (/v1/lock, /v1/checkout, /v1/sync, /metrics)
+│       │   └── control/     # UNIX Domain Socket IPC (<data_dir>/humoco.sock)
 │       └── tests/           # E2E cluster, storage, API & network tests
 │
 ├── deploy/                  # Docker, Compose, Caddy, Nginx, systemd
-├── docs/                    # 21 specifications (00 to 20, 99)
-└── prompts/                 # 17 specialized AI audit prompts
+├── docs/                    # Specifications (00–20, 99), INVARIANT_REGISTRY & glossary
+└── prompts/                 # Archived audit loop (AUDIT_LOOP.md / AUDIT_STATE.md)
 ```
 
 ---
@@ -144,23 +147,6 @@ cargo test --workspace
 # Clippy linter with strict warnings
 cargo clippy --workspace --all-targets -- -D warnings
 ```
-
----
-
-## 🚀 CLI Simulator (`humoco_sim`)
-
-For educational, demonstration, and research purposes, `humoco-sim-core` includes a standalone simulator:
-
-```bash
-cargo run -p humoco-sim-core --bin humoco_sim -- <command>
-```
-
-| Command | Description |
-|--------|-------------|
-| `split-brain` | Simulates 20 nodes with 60/40 partition, $\min(H_{\text{canon}})$ conflict resolution, and automatic merge. |
-| `social-defense` | Visualizes botnet detection vs. multi-homed cluster (Dunbar-RED). |
-| `chaos` | 30% packet loss + 7/20 node crash with quorum recovery. |
-| `topology` | Tabular overview of all nodes, shards, and attestations. |
 
 ---
 

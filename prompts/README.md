@@ -1,5 +1,6 @@
 # 🤖 HuMoCo Universal Quality & Conformance Loop
 
+> **❄️ FROZEN (`NODE-004`) — PAUSED / ARCHIVED:** `human-money-node` is frozen for launch as a strategic future upgrade path (`ADR-001`). Do **not** execute this audit loop unless the maintainer explicitly lifts the freeze.
 > **Credo:** *"In decentralization there is no trust, only mathematical proofs."*  
 > **Doctrine:** *"Subtraction before Construction – One Single Review Loop, 100% Module Coverage."*
 

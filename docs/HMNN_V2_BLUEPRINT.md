@@ -1,8 +1,8 @@
 # HMNN v2+ — Architektur-Blueprint & Verifikations-Dossier (Zellen- & Verbund-Modell)
 
-> **Status:** Konvergierter & stressgetesteter Ziel-Blueprint — **Zellen- & Verbund-Modell** (Stand **2026-12-12**; kanonische Ziel- und Schnittstellen-Spezifikation im `human-money-node`-Repository; das Repo bleibt bis zum Erreichen des Reaktivierungs-Gates unter `NODE-004` eingefroren).  
+> **Status:** Konvergierter & stressgetesteter Ziel-Blueprint — **Zellen- & Verbund-Modell** (Stand **2026-12-14**; kanonische Ziel- und Schnittstellen-Spezifikation im `human-money-node`-Repository; das Repo bleibt bis zum Erreichen des Reaktivierungs-Gates unter `NODE-004` eingefroren).  
 > **Verbindlicher ADR:** HuMoCo Meta-Repo `docs/adrs/001-layer2-anchor-extensibility-hmnn.md`  
-> **Abgrenzung zu `v1.0` (`Core`, `Proto`, `Sync`, `App`):** Layer 1 (`Voucher.layer2_anchor`), die 5 gehärteten Core-Grundregeln (Meta-Repo `docs/plans/CORE_STABILITY_SPEC.md`), das `701B LockEntry`-Format in `humoco-proto`, `SyncLocksLaw2.tla` sowie der fertige `v1.0`-Sync-Lock-Stand (Meta-Repo `docs/plans/STATIC_SYNC_LOCKS_PLAN.md`) bleiben zu **100 % unverändert**.
+> **Abgrenzung zu `v1.0` (`Core`, `Proto`, `Sync`, `App`):** Layer 1 (`Voucher.layer2_anchor`), die gehärteten Core-Grundregeln (Meta-Repo `docs/plans/CORE_STABILITY_SPEC.md`), das `701B LockEntry`-Format in `humoco-proto`, `SyncLocksLaw2.tla` sowie der vereinfachte `v1.0`-Sync-Lock-Stand (**strikt `N = 1`** fester Schutz-Server pro Gutschein) bleiben zu **100 % unverändert**.
 
 ---
 
@@ -12,16 +12,16 @@
 
 ```mermaid
 flowchart LR
-    P1["Phase 1 (Launch v1.0)<br>Statische Sync-Locks N = 1..=5<br>PHP-Webspace + Rust"] --> P15["Phase 1.5 (Zero-Daemon)<br>ADR-08/ADR-10 Hub-Föderation<br>+ überregionale 2/3–3/5-Komitees<br>+ 0-RTT-Offline-Kasse"]
+    P1["Phase 1 (Launch v1.0)<br>Statische Sync-Locks (strikt N = 1)<br>PHP-Webspace + Rust"] --> P15["Phase 1.5 (Zero-Daemon)<br>ADR-08/ADR-10 Hub-Empfehlungen<br>+ 0-RTT-Offline-Kasse"]
     P15 --> P2["Phase 2 (HMNN v2+)<br>Zellen- & Verbund-Netzwerk<br>Global-1 + offene Parallel-Zellen"]
 ```
 
-1. **Phase 1 (Launch `v1.0` — produktiv):** Statische, schlüsselverankerte `humoco-sync` Sync-Locks (`N = 1..=5`, PHP-Webspace + Rust-Daemon) bilden den sofort startbaren Boden ohne Betreiber-Koordination. Optional können bereits zum Start 3 unabhängige Sync-Server als sofortiges `2/3`-Start-Komitee (1–2 Jahre Laufzeit) kombiniert werden.
-2. **Phase 1.5 (Zero-Daemon-Zwischenschritt):** Gegenseitige Empfehlungs-Siegel zwischen regionalen `humoco-sync`-Servern auf Basis bestehender `ADR-08`/`ADR-10`-Primitive (Einzelsiegel entsprechen dem `1/1`-Sonderfall des universellen Empfehlungs-Formats), überregionale `2/3`–`3/5`-Komitees sowie **0-RTT-Offline-Kassen-Grün**: Auf 100 % unveränderten `v1.0`-Sync-Servern bettet der Zahlungs-QR der Offline-Kasse eine frische `32B`-`recipient_nonce` ein, sodass das Käufer-Handy gültige `LockReceipt`s vorab abrufen und mitführen kann. Das löst den überregionalen Handel ohne eigenen Node-Daemon und lässt organisch die nötige Betreiber-Basis für Phase 2 wachsen.
-3. **Phase 2 (HMNN v2+ Zellen- & Verbund-Netzwerk):** Sobald echte Nachfrage nach weltweitem Handel unter völlig Fremden und mindestens `10–25` unabhängige, erprobte Betreiber vorhanden sind. Im Simple Mode der App bietet eine internationale Standard-Zelle (*„Global-1“*, die Betreiber nahtlos über Epochen hinweg ersetzt) das gewünschte **„ein weltweiter Notar“-Erlebnis**, während im Hintergrund das offene **Zellen- & Verbund-Modell** Monopolbildung, Zensur und Kapazitätsgrenzen abfängt.
+1. **Phase 1 (Launch `v1.0` — produktiv):** Statische, schlüsselverankerte `humoco-sync` Sync-Locks mit **strikt `N = 1`** (genau ein kooperativer Schutz-Server pro Gutschein, PHP-Webspace oder Rust-Daemon) bilden den sofort startbaren, leicht erklärbaren Boden für Vereine, Tauschringe und Regionen ohne Betreiber-Koordination. **Ehrliche Grenze:** `N = 1` verhindert keine vorab abgesprochene Kollusion zwischen Betreiber und Doppelausgeber, enttarnt Lügen und Betrug aber **im Nachhinein** beweisbar per `EquivocationProof` (Server) und Layer-1-SST V5 (Doppelausgeber); bei kurzen Server-Ausfällen läuft der Alltag normal auf Offline-Gelb weiter.
+2. **Phase 1.5 (Zero-Daemon-Zwischenschritt):** Gegenseitige Empfehlungs-Siegel zwischen regionalen `humoco-sync`-Servern auf Basis bestehender `ADR-08`/`ADR-10`-Primitive sowie **0-RTT-Offline-Kassen-Grün**: Auf 100 % unveränderten `v1.0`-Sync-Servern bettet der Zahlungs-QR der Offline-Kasse eine frische `32B`-`recipient_nonce` ein, sodass das Käufer-Handy gültige `LockReceipt`s vorab abrufen und mitführen kann. Das lässt organisch die nötige Betreiber-Basis für Phase 2 wachsen.
+3. **Phase 2 (HMNN v2+ Zellen- & Verbund-Netzwerk):** Sobald echte Nachfrage nach weltweitem Handel unter völlig Fremden, höheren Beträgen mit Mehrserver-Ausfallsicherheit und mindestens `10–25` unabhängige, erprobte Betreiber vorhanden sind. Im Simple Mode der App bietet eine internationale Standard-Zelle (*„Global-1“*, die Betreiber nahtlos über Epochen hinweg ersetzt) das gewünschte **„ein weltweiter Notar“-Erlebnis**, während im Hintergrund das offene **Zellen- & Verbund-Modell** Monopolbildung, Zensur und Kapazitätsgrenzen abfängt.
 
 > [!IMPORTANT]
-> **Kein Rang-1-/Rang-2-Fallback:** Jeder Gutschein verankert im unveränderlichen Kern eindeutig **entweder** Sync-Locks (`HUMOCO_ANCHOR_MANIFEST_V1\0`) **oder** genau eine Sperr-Zelle (`HUMOCO_HMNN_ANCHOR_V1\0`) – niemals einen Fallback von einem Sync-Komitee auf *Global-1*. Bei einem kurzzeitigen 5-Sekunden-Netzblock auf einen Server könnte ein Angreifer sonst denselben Schein einmal über den Sync-Server und gleichzeitig über die Ausweich-Zelle zweimal auf **Grün** ausgeben. Höchste Instanz über beiden bleibt immer Layer 1 + SST V5.
+> **Kein Rang-1-/Rang-2-Fallback:** Jeder Gutschein verankert im unveränderlichen Kern eindeutig **entweder** einen `humoco-sync`-Schutz-Server (`HUMOCO_ANCHOR_MANIFEST_V1\0`) **oder** genau eine HMNN-Sperr-Zelle (`HUMOCO_HMNN_ANCHOR_V1\0`) – niemals einen Fallback von einem Sync-Server auf *Global-1*. Bei einem kurzzeitigen 5-Sekunden-Netzblock auf einen Server könnte ein Angreifer sonst denselben Schein einmal über den Sync-Server und gleichzeitig über die Ausweich-Zelle zweimal auf **Grün** ausgeben. Höchste Instanz über beiden bleibt immer Layer 1 + SST V5.
 
 ### 1.2 Kernprinzip: Data Plane vs. Control Plane (*FastPay / Byzantine Consistent Broadcast*)
 
@@ -101,7 +101,7 @@ Erkenntnis: Das eigentliche Problem von Push-Gossip ohne explizite Checkpoint-Li
   32-Byte-SHA-256-Hash der Gründungs-Urkunde `(Gründungs-Domain-Tag, Start-Schlüssel, Zeitstempel, Zufalls-Nonce)`. Keine zentrale Vergabestelle; technisch komplett organisations-neutral (funktioniert identisch für genossenschaftliche/öffentliche Vereine wie für zensurresistente Einzelpersonen-Gruppen).
 * **Eine einzige `2/3`-Regel ab `N = 1` & korrigierte BFT-Startgrößen (ohne Gründer-Ausnahme):**  
   Für jede Größe gilt einheitlich $Q = \lfloor 2N / 3 \rfloor + 1$ für $N \ge 3$ (`1/1`, `2/2`, `3/3`, `3/4`, `4/5`, `5/7`, …, `43/64`).  
-  *(Wichtige Trennung zu Phase 1: In `humoco-sync` gelten reine Ausfall-Komitees wie `2/3` oder `3/5` ohne byzantinische BFT-Mehrheit. Für HMNN-BFT mit `99 %` Einzel-Uptime gelten bei unabhängigen Ausfällen folgende reale Verfügbarkeiten:)*
+  *(Wichtige Trennung zu Phase 1: In `humoco-sync` v1.0 existiert bewusst ausschließlich der kooperative Einzelserver `N = 1` — jede Mehrserver-Ausfallsicherheit gehört ausschließlich in HMNN v2. Für HMNN-BFT mit `99 %` Einzel-Uptime gelten bei unabhängigen Ausfällen folgende reale Verfügbarkeiten:)*
 
 | Zellengröße (`N`, `Q`) | Erlaubte Ausfälle | Max. Byzantiner ($f_{\text{byz}}$) | Erwarteter Ausfall/Jahr (`99 %` Uptime) | Einordnung |
 |---|---:|---:|---:|---|
@@ -134,7 +134,7 @@ Erkenntnis: Das eigentliche Problem von Push-Gossip ohne explizite Checkpoint-Li
   2. Ein neuer Partner erstellt eigene Schlüssel und übermittelt eine kompakte „Betreiber-Visitenkarte“ (öffentliche Schlüssel + HTTPS-Endpunkt).
   3. Bestehende Betreiber (`>= 2/3`) signieren `Roster_{E+1}` offline per CLI-Werkzeug; ein rein informeller Sammel-Endpunkt auf den Servern zeigt transparent den Stand (`X von Y` Unterschriften + Rest-Abkühlzeit).
   4. Der neue Server zieht den Stand per HTTPS-Catch-up nach (`EpochFrozenSnapshot(E)`) und wird exakt zum Epochen-Stichtag stimmberechtigt.
-  * **Betriebs-Disziplin & 3-Wellen-Updates:** Start idealerweise direkt mit **4 bis 7 befreundeten Initiativen/Vereinen** (die zunächst als `2/3` oder `3/5` auf `v1.0`-Sync-Servern wachsen können), gestreut über verschiedene Hoster und Länder. **Feste Wochentags-Wartungsfenster (`slot_index % 5`)**, striktes **Verbot von Auto-Updatern** und **3-Wellen-Ausrollung**: Welle 1 (`1–2` Canary-Server `48–72h`) → Welle 2 (`<= floor((N-1)/3)`) → Welle 3 (Rest). Minor-Versionen halten `redb` **rückwärtslesbar** (sofortiger Binary-Downgrade ohne Disk-Backup möglich); Protokoll-Änderungen erst über `protocol_version` in `Roster_{E+1}` zum Epochen-Wechsel.
+  * **Betriebs-Disziplin & 3-Wellen-Updates:** Start idealerweise direkt mit **4 bis 7 befreundeten Initiativen/Vereinen** (die bereits `humoco-sync`-Einzelserver im Praxisbetrieb erprobt haben), gestreut über verschiedene Hoster und Länder. **Feste Wochentags-Wartungsfenster (`slot_index % 5`)**, striktes **Verbot von Auto-Updatern** und **3-Wellen-Ausrollung**: Welle 1 (`1–2` Canary-Server `48–72h`) → Welle 2 (`<= floor((N-1)/3)`) → Welle 3 (Rest). Minor-Versionen halten `redb` **rückwärtslesbar** (sofortiger Binary-Downgrade ohne Disk-Backup möglich); Protokoll-Änderungen erst über `protocol_version` in `Roster_{E+1}` zum Epochen-Wechsel.
 
 ### 3.2 Baustein B — Daten-Ebene, HTTPS-Catch-up, Handy-Turbo, Lebenszyklus & Read-Only-Status
 
@@ -208,8 +208,8 @@ Erkenntnis: Das eigentliche Problem von Push-Gossip ohne explizite Checkpoint-Li
 * **3 Vertrauens-Wellen (0 Server-zu-Server-Kopplung zwischen Zellen):** (1) gespiegeltes `FederationDirectory` / QR-Code → (2) bestehendes `humoco-wot` (`ADR-08` Vereins-Siegel) → (3) universelles `2/3`-Empfehlungs-Zertifikat.
 * **Geschärftes `2/3`-Empfehlungs-Zertifikat für Zellen & Verbünde:**
   * Verbünde (technisch `2/3`-Zellen ohne eigene Sperr-Speicherung) signieren Empfehlungen, Widerrufe und eigene Roster (`roster_valid_until`, `key_suite: u8`) strikt mit **kalten `gov_sk`s**.
-  * Inhalt: Aussteller-`Cell-ID` + `2/3`-Signatur über unveränderliche Ziel-`Cell-ID`, **`target_min_epoch_id: u32`**, **`target_min_n`**, Rolle (`Sperr-Zelle` | `Sync-Komitee` | `Verbund`), **strikt abnehmende `max_depth`** (`child.max_depth <= parent.max_depth - 1`; nur `role == Verbund` darf weiterempfehlen, Sperr-Zellen strikt `max_depth == 0`), kurzes Ablaufdatum (`30–60d` für automatisches `0-RTT`-Grün, sonst `3–6` Monate) und sofortiger `2/3`-Widerruf.
-  * **Strikte Kassen-Regel:** Automatisches Fremden-Grün gilt ausschließlich für echte BFT-Sperr-Zellen (**`N >= 7`**, max. `1` Verbund-Sprung, zyklenfrei, freie Verbund-Wahl) — **niemals stilles Fremden-Grün für ein `1..5`-Server-`Sync-Komitee`**. Und **`EquivocationProof` / `ServerOffenderList` sticht immer jede Empfehlung**.
+  * Inhalt: Aussteller-`Cell-ID` + `2/3`-Signatur über unveränderliche Ziel-`Cell-ID`, **`target_min_epoch_id: u32`**, **`target_min_n`**, Rolle (`Sperr-Zelle` | `Sync-Server` | `Verbund`), **strikt abnehmende `max_depth`** (`child.max_depth <= parent.max_depth - 1`; nur `role == Verbund` darf weiterempfehlen, Sperr-Zellen strikt `max_depth == 0`), kurzes Ablaufdatum (`30–60d` für automatisches `0-RTT`-Grün, sonst `3–6` Monate) und sofortiger `2/3`-Widerruf.
+  * **Strikte Kassen-Regel:** Automatisches Fremden-Grün gilt ausschließlich für echte BFT-Sperr-Zellen (**`N >= 7`**, max. `1` Verbund-Sprung, zyklenfrei, freie Verbund-Wahl) — **niemals stilles Fremden-Grün für einen `N = 1`-`humoco-sync`-Server**. Und **`EquivocationProof` / `ServerOffenderList` sticht immer jede Empfehlung**.
 
 ### 3.5 Baustein E — Rechtssicheres Wirtschaftsmodell (strikt außerhalb des Sperr-Codes)
 

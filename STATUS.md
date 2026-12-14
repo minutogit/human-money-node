@@ -3,7 +3,7 @@ project: human-money-node
 version: "2.0.0-blueprint"
 phase: "frozen"
 health: "frozen"
-last_updated: "2026-12-12"
+last_updated: "2026-12-14"
 blocks: []
 blocked_by: []
 priority_tasks:
@@ -12,7 +12,7 @@ priority_tasks:
     status: "completed"
     priority: "high"
     depends_on: ["CORE-020", "APP-070"]
-    description: "Archived the legacy v1 (`65,536`-shard / QUIC F2F) prototype into Git branch `v1-archive` and reset `dev` to a clean orphan foundation hosting the canonical `2.0.0-blueprint` Cells & Federation specification (`docs/HMNN_V2_BLUEPRINT.md`, aligned with HuMoCo Meta-Repo `ADR-001`)."
+    description: "Archived the legacy v1 (`65,536`-shard / QUIC F2F) prototype into Git branch `v1-archive` and reset `dev` to a clean orphan foundation hosting the canonical `2.0.0-blueprint` Cells & Federation specification (`docs/HMNN_V2_BLUEPRINT.md`, aligned with HuMoCo Meta-Repo `ADR-001` and strict `N = 1` Launch Phase-1 boundary)."
   - id: "NODE-002"
     title: "Multi-Node Testnet Deployment & Stress Testing (Legacy v1)"
     status: "cancelled"

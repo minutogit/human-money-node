@@ -5,7 +5,7 @@
 use crate::error::NodeError;
 use crate::relay::{BoxFuture, RelayCoordinator};
 use crate::stamp_issuer::StampIssuerService;
-use hmnn_wire::{
+use humoco_proto::hmnn::{
     client_blind_message, client_unblind_stamp, compute_stamp_message, derive_tweaked_pubkey,
     duration_factor_with_grace, epoch_month_of_utc_secs, required_create_weight,
     select_create_weight_class, select_postage_weight_class, BlindedClauseResponse,
@@ -92,7 +92,7 @@ impl ClientTransport for HttpClientTransport {
                 .await
                 .map_err(|e| NodeError::Internal(e.to_string()))?;
             if !status.is_success() {
-                if let Ok(eb) = serde_json::from_slice::<hmnn_wire::HmnnErrorBody>(&bytes) {
+                if let Ok(eb) = serde_json::from_slice::<humoco_proto::hmnn::HmnnErrorBody>(&bytes) {
                     if status.as_u16() == 429 {
                         return Err(NodeError::QuotaExhausted {
                             retry_after_secs: eb.retry_after.unwrap_or(1),
@@ -311,6 +311,7 @@ pub fn plan_bundle_stamp_requirement(
 }
 
 /// Acquires a single reusable `StampAttachment` from a home issuing server (`POST /v1/stamp/challenge` + `/issue`).
+#[allow(clippy::too_many_arguments)]
 pub async fn fetch_blind_stamp_attachment(
     transport: &dyn ClientTransport,
     issuer_url: &str,

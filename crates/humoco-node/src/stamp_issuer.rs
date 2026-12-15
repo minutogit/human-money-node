@@ -5,7 +5,7 @@
 use crate::clock::Clock;
 use axum::{extract::State, http::StatusCode, response::IntoResponse, routing::post, Json, Router};
 use curve25519_dalek::scalar::Scalar;
-use hmnn_wire::{
+use humoco_proto::hmnn::{
     derive_tweaked_secret, is_valid_stamp_epoch_month, issuer_sign_blinded_clause,
     issuer_start_blind_session, parse_purpose_and_weight, BlindedClauseRequest, DelegationCert,
     HmnnErrorBody, IssuerSessionNonces, StampChallengeRequest, StampChallengeResponse,

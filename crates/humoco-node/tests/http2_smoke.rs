@@ -3,7 +3,7 @@
 
 use curve25519_dalek::{constants::RISTRETTO_BASEPOINT_POINT, scalar::Scalar};
 use ed25519_dalek::{Signer, SigningKey};
-use hmnn_wire::*;
+use humoco_proto::hmnn::*;
 use humoco_node::*;
 use humoco_proto::{
     compute_root_mig_auth_digest, derive_slot, encode_quarter, hash_encrypted_payload,

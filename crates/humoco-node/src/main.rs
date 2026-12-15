@@ -2,7 +2,7 @@
 
 use clap::{Parser, Subcommand};
 use ed25519_dalek::SigningKey;
-use hmnn_wire::{CellGenesis, CellMode, OperatorEntry, QuorumSigBundle, RosterCheckpoint};
+use humoco_proto::hmnn::{CellGenesis, CellMode, OperatorEntry, QuorumSigBundle, RosterCheckpoint};
 use humoco_node::{
     build_notary_router, HttpAppState, HttpPeerTransport, NodeConfig, NodeEngine, NodeStorage,
     RelayCoordinator, SystemClock,
@@ -99,7 +99,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 cell_mode: CellMode::Active,
                 drain_until_quarter: 0,
                 issued_at: now,
-                roster_valid_until: now + hmnn_wire::ROSTER_MAX_VALIDITY_SECS,
+                roster_valid_until: now + humoco_proto::hmnn::ROSTER_MAX_VALIDITY_SECS,
                 notice_published_at: 0,
                 root_stamp_pub: root_sk.verifying_key().to_bytes(),
                 min_cert_seq: 1,

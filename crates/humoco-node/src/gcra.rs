@@ -5,7 +5,7 @@
 //! 2. Issuing server sub-bucket LRU (`10_000` entries, `floor(Q_cell_day * server_share_bps / 10_000)`).
 //! 3. Global foreign postage bucket (`Q_global_day = 50_000`, burst `100_000`).
 
-use hmnn_wire::{MAX_SERVER_SHARE_BPS, Q_CELL_DAY, Q_GLOBAL_BURST, Q_GLOBAL_DAY, SUB_BUCKET_LRU_CAP};
+use humoco_proto::hmnn::{MAX_SERVER_SHARE_BPS, Q_CELL_DAY, Q_GLOBAL_BURST, Q_GLOBAL_DAY, SUB_BUCKET_LRU_CAP};
 use std::collections::{HashMap, VecDeque};
 
 const MS_PER_DAY: u128 = 86_400_000;
@@ -19,21 +19,12 @@ pub struct GcraQuotaError {
     pub bucket: &'static str,
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, Default)]
 struct GcraState {
     /// Theoretical Arrival Time (in milliseconds).
     tat_ms: u64,
     /// Last access sequence for O(1) amortized LRU eviction.
     last_touch: u64,
-}
-
-impl Default for GcraState {
-    fn default() -> Self {
-        Self {
-            tat_ms: 0,
-            last_touch: 0,
-        }
-    }
 }
 
 /// Evaluates continuous GCRA without mutating state, returning `Ok(new_tat_ms)` or `Err(wait_ms)`.
@@ -265,5 +256,70 @@ mod tests {
             .try_consume(vip_cell, 1, 2_500, 1, now_ms)
             .unwrap_err();
         assert_eq!(err.bucket, "issuing_server_subcap");
+    }
+
+    #[test]
+    fn test_gcra_burst_boundary_zero_rate_and_exact_retry_after() {
+        let cell_b = [0xBC; 32];
+        let zero_cell = [0x00; 32];
+        let now_ms = 1_797_000_000_000;
+
+        let mut overrides = HashMap::new();
+        overrides.insert(zero_cell, 0);
+        let mut gcra = ForeignPostageGcra::new(overrides);
+
+        // rate_per_day == 0 rejected even when units <= burst_units (both 0)
+        let err_zero = gcra.try_consume(zero_cell, 1, 2_500, 1, now_ms).unwrap_err();
+        assert_eq!(err_zero.bucket, "partner_cell");
+        assert_eq!(err_zero.retry_after_secs, 86_400);
+
+        // units > burst_units rejected immediately (2501 > 2500 for 25% of 5_000)
+        let err_over = gcra.try_consume(cell_b, 1, 2_500, 2_501, now_ms).unwrap_err();
+        assert_eq!(err_over.bucket, "issuing_server_subcap");
+        assert_eq!(err_over.retry_after_secs, 86_400);
+
+        // Exact burst_units == 2500 allowed, then 1 more unit requires exact 69_120 ms -> 70s retry
+        gcra.try_consume(cell_b, 1, 2_500, 2_500, now_ms).unwrap();
+        let err_wait = gcra.try_consume(cell_b, 1, 2_500, 1, now_ms).unwrap_err();
+        assert_eq!(err_wait.bucket, "issuing_server_subcap");
+        assert_eq!(err_wait.retry_after_secs, 70);
+    }
+
+    #[test]
+    fn test_gcra_sub_bucket_lru_eviction_preserves_recent_server() {
+        let mut gcra = ForeignPostageGcra {
+            lru_cap: 2,
+            ..Default::default()
+        };
+        let cell_b = [0xCD; 32];
+        let now_ms = 1_797_000_000_000;
+
+        // Consume nearly all burst on server 1, touch server 2, re-touch server 1, then insert server 3
+        gcra.try_consume(cell_b, 1, 2_500, 2_499, now_ms).unwrap();
+        gcra.try_consume(cell_b, 2, 2_500, 1, now_ms).unwrap();
+        gcra.try_consume(cell_b, 1, 2_500, 1, now_ms).unwrap();
+        gcra.try_consume(cell_b, 3, 2_500, 1, now_ms).unwrap();
+
+        assert_eq!(gcra.server_sub_buckets.len(), 2);
+        assert!(gcra.server_sub_buckets.contains_key(&(cell_b, 1)));
+        assert!(!gcra.server_sub_buckets.contains_key(&(cell_b, 2)));
+        assert!(gcra.server_sub_buckets.contains_key(&(cell_b, 3)));
+    }
+
+    #[test]
+    fn test_gcra_global_remaining_units_tracks_consumption_and_refill() {
+        let mut gcra = ForeignPostageGcra::default();
+        let cell_b = [0xDE; 32];
+        let now_ms = 1_797_000_000_000;
+
+        assert_eq!(gcra.global_remaining_units(now_ms), Q_GLOBAL_BURST);
+        gcra.try_consume(cell_b, 1, 2_500, 2_500, now_ms).unwrap();
+        assert_eq!(gcra.global_remaining_units(now_ms), Q_GLOBAL_BURST - 2_500);
+
+        // 2_500 global units at 50_000/day = 4_320_000 ms debt -> after 2_160_000 ms (36m), half leaked
+        assert_eq!(
+            gcra.global_remaining_units(now_ms + 2_160_000),
+            Q_GLOBAL_BURST - 1_250
+        );
     }
 }

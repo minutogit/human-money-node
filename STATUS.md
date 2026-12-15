@@ -8,11 +8,11 @@ blocks: []
 blocked_by: []
 priority_tasks:
   - id: "NODE-005"
-    title: "Implement HMNN v2+ Cells & Federation Core, Blind Stamps & 7-Node DST"
-    status: "in_progress"
+    title: "Implement HMNN v2+ Cells & Federation Core, Blind Stamps, 7-Node DST & Core E2E"
+    status: "completed"
     priority: "high"
     depends_on: ["NODE-004"]
-    description: "Unfroze Phase-2 implementation (`NODE-004` freeze explicitly lifted 2026-12-15): building `#![forbid(unsafe_code)]` pure-Rust `hmnn-wire` and `humoco-node` (`redb`, HTTP/2 axum, `branch_allowance`, ROS-safe Ristretto255 blind `cell_stamp`, 3 GCRA leaky buckets, 3-step `EpochFrozenSnapshot`, and 7-node DST) onto `humoco-proto` 701B `LockEntry`."
+    description: "Unfroze Phase-2 implementation (`NODE-004` freeze explicitly lifted 2026-12-15): implemented `#![forbid(unsafe_code)]` pure-Rust `humoco-node` (`redb`, HTTP/2 axum, `branch_allowance`, ROS-safe Ristretto255 blind `cell_stamp`, 3 GCRA leaky buckets, 3-step `EpochFrozenSnapshot`, 7-node DST, loopback TCP tests, and `human_money_core` <-> live `N=7` E2E tests) converging onto `humoco_proto::hmnn` + `701B LockEntry`."
   - id: "NODE-004"
     title: "Freeze v1 Prototype & Reset Branch for HMNN v2+ Phase-2 Foundation"
     status: "completed"

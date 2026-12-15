@@ -4,7 +4,7 @@
 use crate::clock::Clock;
 use crate::engine::NodeEngine;
 use crate::error::NodeError;
-use hmnn_wire::{
+use humoco_proto::hmnn::{
     quorum_threshold, sign_peer_envelope, BatchLockOutcome, CommitQc, DeltaPageResponse,
     HmnnEquivocationProof, HmnnShardReceipt, LockBatchItem, LockBatchRequest, LockBatchResponse,
     PeerPulsePayload, SnapshotPageResponse,
@@ -228,7 +228,7 @@ impl PeerTransport for HttpPeerTransport {
 }
 
 fn parse_http_error(status: u16, bytes: &[u8]) -> NodeError {
-    if let Ok(body) = serde_json::from_slice::<hmnn_wire::HmnnErrorBody>(bytes) {
+    if let Ok(body) = serde_json::from_slice::<humoco_proto::hmnn::HmnnErrorBody>(bytes) {
         return match (status, body.error.as_str()) {
             (400, _) => NodeError::InvalidWireFormat(body.message),
             (403, _) => NodeError::UnauthorizedPeer(body.message),

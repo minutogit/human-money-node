@@ -10,7 +10,7 @@ use axum::{
     routing::{get, post},
     Json, Router,
 };
-use hmnn_wire::{
+use humoco_proto::hmnn::{
     DirectoryResponse, GovernanceProposal, LockBatchRequest, PeerPulsePayload,
     MAX_DIRECTORY_BYTES,
 };

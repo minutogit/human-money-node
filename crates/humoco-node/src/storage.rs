@@ -2,7 +2,7 @@
 //! RAM pre-index (`locks[slot]`), `O(k)` retention purge, and 256-bucket snapshot builder (`SPEC.md` §7).
 
 use crate::error::NodeError;
-use hmnn_wire::{
+use humoco_proto::hmnn::{
     compute_snapshot_digests, AccountingDigestItem, CommitQc, DeltaRecord, EpochFrozenSnapshot,
     FederationDirectory, HmnnAnchorParams, HmnnShardReceipt, HotKeyRevocation, LockDelegation,
     RosterCheckpoint, RosterHeartbeat, SnapshotSlotDigestInput, SnapshotSlotRecord,
@@ -67,7 +67,7 @@ pub struct CellPersistentMeta {
 }
 
 /// Atomic integrity and VM-rollback state (`SIGNING_STATE[0]`).
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SigningState {
     /// Active snapshot epoch index.
     pub epoch_id: u32,
@@ -79,18 +79,6 @@ pub struct SigningState {
     pub xor_fingerprint: [u8; 32],
     /// Latched corruption flag on restart mismatch.
     pub corrupt: bool,
-}
-
-impl Default for SigningState {
-    fn default() -> Self {
-        Self {
-            epoch_id: 0,
-            write_seq: 0,
-            count: 0,
-            xor_fingerprint: [0u8; 32],
-            corrupt: false,
-        }
-    }
 }
 
 impl SigningState {
@@ -297,6 +285,16 @@ fn retention_key(retain_until_quarter: u16, anchor_id: &[u8; 32]) -> [u8; 34] {
     k[2..34].copy_from_slice(anchor_id);
     k
 }
+
+/// Computed Step-3 256-bucket digests (`8 KiB`), combined digests, and counters.
+pub type ComputedSnapshotDigests = (
+    [[u8; 32]; SNAPSHOT_BUCKET_COUNT],
+    [u8; 32],
+    [u8; 32],
+    [u8; 32],
+    u64,
+    u64,
+);
 
 /// Persistent `redb` storage kernel with RAM slot pre-index.
 pub struct NodeStorage {
@@ -1092,7 +1090,7 @@ impl NodeStorage {
         &self,
         network_id: &[u8; 32],
         epoch_id: u32,
-    ) -> Result<([[u8; 32]; SNAPSHOT_BUCKET_COUNT], [u8; 32], [u8; 32], [u8; 32], u64, u64), NodeError> {
+    ) -> Result<ComputedSnapshotDigests, NodeError> {
         let rtx = self
             .db
             .begin_read()

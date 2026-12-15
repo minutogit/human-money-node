@@ -9,7 +9,7 @@ use crate::storage::{
     CellPersistentMeta, CommitSlotMutation, NodeStorage, SlotState, StoredSlotRecord,
 };
 use ed25519_dalek::{Signer, SigningKey};
-use hmnn_wire::{
+use humoco_proto::hmnn::{
     derive_child_allowance, duration_factor_with_grace, quorum_threshold, required_create_weight,
     AnchorLockSlotView, AnchorLocksResponse, BatchLockOutcome, CellMode, CommitQc,
     DeltaPageResponse, EpochFrozenSnapshot, GovernanceProposal, HeartbeatPartialSig,
@@ -27,7 +27,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
 /// Configuration for `NodeEngine`.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 pub struct NodeConfig {
     /// Optional out-of-protocol bilateral `cell_id -> custom_Q_day` GCRA overrides.
     pub custom_cell_rates: HashMap<[u8; 32], u64>,
@@ -35,14 +35,8 @@ pub struct NodeConfig {
     pub start_in_shadow_warmup: bool,
 }
 
-impl Default for NodeConfig {
-    fn default() -> Self {
-        Self {
-            custom_cell_rates: HashMap::new(),
-            start_in_shadow_warmup: false,
-        }
-    }
-}
+type HeartbeatPartialMap = HashMap<(u32, u64), HashMap<u16, [u8; 64]>>;
+type SnapshotPartialMap = HashMap<(u32, [u8; 32]), HashMap<u16, [u8; 64]>>;
 
 /// Core stateful engine for one HMNN v2+ operator node (`S = 1`).
 pub struct NodeEngine {
@@ -63,9 +57,9 @@ pub struct NodeEngine {
     /// Collected informal governance proposals.
     proposals: RwLock<Vec<GovernanceProposal>>,
     /// Partial `RosterHeartbeat` sigs collected for `(epoch_id, bucket_ts)`.
-    hb_partials: Mutex<HashMap<(u32, u64), HashMap<u16, [u8; 64]>>>,
+    hb_partials: Mutex<HeartbeatPartialMap>,
     /// Partial `EpochFrozenSnapshot` sigs collected for `(epoch_id, snapshot_root)`.
-    snap_partials: Mutex<HashMap<(u32, [u8; 32]), HashMap<u16, [u8; 64]>>>,
+    snap_partials: Mutex<SnapshotPartialMap>,
     /// Highest VM rollback stamps observed for peers (`peer_lock_pub -> VmRollbackStamp`).
     observed_peer_stamps: Mutex<HashMap<[u8; 32], VmRollbackStamp>>,
     /// Collected verified `HmnnEquivocationProof`s.
@@ -139,6 +133,7 @@ impl NodeEngine {
     }
 
     /// Verifies `X-Hmnn-*` timestamp (`±60s`), `120s` nonce replay window, and active roster membership.
+    #[allow(clippy::too_many_arguments)]
     pub fn verify_peer_auth(
         &self,
         peer_pub_hex: &str,
@@ -200,7 +195,7 @@ impl NodeEngine {
             ));
         }
 
-        hmnn_wire::verify_peer_envelope(
+        humoco_proto::hmnn::verify_peer_envelope(
             &peer_pub,
             method,
             path_and_query,
@@ -957,7 +952,7 @@ impl NodeEngine {
     #[allow(clippy::too_many_arguments)]
     fn validate_entry_and_allowance(
         &self,
-        item: &hmnn_wire::LockBatchItem,
+        item: &humoco_proto::hmnn::LockBatchItem,
         anchor_id: &[u8; 32],
         meta: &CellPersistentMeta,
         batch_parents: &HashMap<[u8; 32], (LockEntry, u8, u8)>,
@@ -1152,7 +1147,7 @@ impl NodeEngine {
         for rec in &page.records {
             let batch = LockBatchRequest {
                 version: 1,
-                items: vec![hmnn_wire::LockBatchItem {
+                items: vec![humoco_proto::hmnn::LockBatchItem {
                     anchor_params: rec.anchor_params.clone(),
                     lock_entry: rec.lock_entry.clone(),
                     initial_allowance: rec.initial_allowance,

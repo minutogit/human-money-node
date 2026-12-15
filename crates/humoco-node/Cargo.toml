@@ -6,7 +6,6 @@ license = "MIT OR Apache-2.0"
 description = "HMNN v2+ HTTP/2 blind notary cell server, blind home stamp issuer, and 7-node deterministic simulator"
 
 [dependencies]
-hmnn-wire = { path = "../hmnn-wire" }
 humoco-proto = { path = "../../../humoco-proto" }
 axum = "0.7"
 tokio = { version = "1", features = ["full"] }
@@ -29,6 +28,7 @@ tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 clap = { version = "4", features = ["derive"] }
 
 [dev-dependencies]
+human_money_core = { path = "../../../human-money-core" }
 tempfile = "3"
 http-body-util = "0.1"
 proptest = "1"

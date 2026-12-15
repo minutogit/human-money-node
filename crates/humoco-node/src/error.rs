@@ -1,6 +1,6 @@
 //! Normative HTTP error mapping (`SPEC.md` §6.6) for `humoco-node`.
 
-use hmnn_wire::{HmnnErrorBody, HmnnWireError};
+use humoco_proto::hmnn::{HmnnErrorBody, HmnnWireError};
 use thiserror::Error;
 
 /// Unified server and engine error mapped deterministically to §6.6 HTTP status codes.

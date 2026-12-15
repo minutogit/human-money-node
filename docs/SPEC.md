@@ -1,8 +1,8 @@
-# HuMoCo Human Money Node Protocol Specification (`HMNN v2+` / `2.0.0-blueprint`)
+# HuMoCo Human Money Node Protocol Specification (`HMNN v2+` / `2.0.0-alpha.1`)
 
-> **Status:** Normative Phase-2 Technical Specification (frozen under `NODE-004` pending the ecosystem reactivation gate in HuMoCo Meta-Repo [`ADR-001`](../../docs/adrs/001-layer2-anchor-extensibility-hmnn.md)).  
+> **Status:** Normative Phase-2 Technical Specification (active Phase-2 implementation under `NODE-005` / `PROTO-012` per HuMoCo Meta-Repo [`ADR-001`](../../docs/adrs/001-layer2-anchor-extensibility-hmnn.md); coexisting permanently alongside Launch `v1.0` `humoco-sync` `N = 1`).  
 > **Companion Documents:** [`HMNN_V2_BLUEPRINT.md`](HMNN_V2_BLUEPRINT.md) (German architecture & verification dossier) · [`ADR-001`](../../docs/adrs/001-layer2-anchor-extensibility-hmnn.md) (Layer-2 anchor extensibility contract).  
-> **Scope Boundary:** Layer 1 (`Voucher.layer2_anchor`), static `N = 1` `humoco-sync` Sync-Locks (`humoco-sync/SPEC.md`), and `humoco-proto`'s canonical `701B LockEntry` remain **100 % byte-identical**. All HMNN v2+ wire types live additively in `humoco-proto/src/hmnn.rs` under `#![forbid(unsafe_code)]`, pure Rust, and `wasm32-unknown-unknown` portability.
+> **Scope Boundary:** Layer 1 (`Voucher.layer2_anchor`), static `N = 1` `humoco-sync` Sync-Locks (`humoco-sync/SPEC.md`), and `humoco-proto`'s canonical `701B LockEntry` remain **100 % byte-identical**. All HMNN v2+ wire types live additively in `humoco-proto/src/hmnn/` under `#![forbid(unsafe_code)]`, pure Rust, and `wasm32-unknown-unknown` portability.
 
 ---
 
@@ -58,10 +58,10 @@
 | `MAX_ENTRIES_PER_ANCHOR` | `16_384` | Hard emergency cap on total entries under one `anchor_id` |
 | `DEFAULT_INITIAL_ALLOWANCE` | `127` | Default `initial_allowance` at `depth == 0` (`128` covered entries/states via `branch_allowance`) |
 | `LARGE_INITIAL_ALLOWANCE` | `255` | Large `initial_allowance` option at `depth == 0` (`256` covered entries/states) |
-| `QUARTER_GRACE_SECS` | `604_800` (`7d`) | UTC quarter rollover grace for `T(q) = min(T(now_q), T(now_q - 1))` |
+| `QUARTER_GRACE_SECS` | `604_800` (`7d`) | Monotonic `T(q)` quarter-rollover reference (`T_raw(now_q)` identically matches `min(T_raw(now_q), T_raw(now_q - 1))`) |
 | `STAMP_PREV_MONTH_GRACE_SECS` | `604_800` (`7d`) | Previous UTC `epoch_month` grace window for valid `cell_stamp`s |
 | `STAMP_NEXT_MONTH_SKEW_SECS` | `86_400` (`24h`) | Next UTC `epoch_month` clock tolerance for valid `cell_stamp`s |
-| `DELEGATION_CERT_LEN` | `141` | Fixed binary length of signed `DelegationCert` (packed LE; ~`139 B` in plan summary) |
+| `DELEGATION_CERT_LEN` | `141` | Fixed binary length of signed `DelegationCert` (packed LE) |
 | `FED_CELL_ENTRY_LEN` | `70` | Fixed binary length of `AlliedCellEntry` in `FederationDirectory` |
 | `MAX_SERVER_SHARE_BPS` | `2_500` (`25 %`) | Hard cap on `DelegationCert.server_share_bps` per issuing server |
 | `Q_CELL_DAY` | `5_000` | Default foreign partner-cell GCRA leaky bucket rate (units/day; burst `10_000`) |
@@ -82,7 +82,7 @@
 | `CAUSAL_OUTPUT_DOMAIN` | `b"HUMOCO_CAUSAL_OUTPUT_V1"` (`23B`) | `CausalOutputProof` B1 digest (`285B`) |
 | `LOCK_ENTRY_DOMAIN` | `b"HUMOCO_LOCK_ENTRY_V1"` (`20B`) | `entry_hash = SHA-256(tag \|\| wire_bytes[0..693])` |
 
-#### New HMNN v2+ Domain Tags (`humoco-proto/src/hmnn.rs`)
+#### New HMNN v2+ Domain Tags (`humoco-proto/src/hmnn/`)
 
 | Constant | Exact Bytes | Signed / Hashed Input |
 |---|---|---|
@@ -96,7 +96,7 @@
 | `HMNN_HOT_REVOKE_V1_DOMAIN` | `b"HUMOCO_HOT_KEY_REVOKE_V1"` (`24B`) | `HotKeyRevocation` cold `gov_sk` signature |
 | `HMNN_SWAP_GOV_V1_DOMAIN` | `b"HUMOCO_SWAP_GOV_KEY_V1"` (`22B`) | `SwapGovKey` signature preimage |
 | `HMNN_LOCK_DELEGATE_V1` | `b"HUMOCO-LOCK-DELEGATE-V1"` (`23B`) | Cold-signed relocation text payload (same newline format as `humoco-proto`) |
-| `HMNN_CERT_V1_DOMAIN` | `b"HUMOCO_CERT_V1"` (`14B`) | `DelegationCert` (`139B`) `root_stamp_sk` signature preimage |
+| `HMNN_CERT_V1_DOMAIN` | `b"HUMOCO_CERT_V1"` (`14B`) | `DelegationCert` (`141B`) `root_stamp_sk` signature preimage |
 | `HMNN_STAMP_TWEAK_V1_DOMAIN` | `b"HUMOCO_STAMP_TWEAK_V1"` (`21B`) | Ristretto255 attribute tweak `t = HashToScalar(tag \|\| P \|\| purpose \|\| epoch_month \|\| weight_class)` |
 | `HMNN_BUNDLE_ROOT_V1_DOMAIN` | `b"HUMOCO_BUNDLE_ROOT_V1"` (`21B`) | `bundle_root = SHA-256(tag \|\| count: u8 \|\| item_hash_1..k)` |
 | `HMNN_STAMP_MSG_V1_DOMAIN` | `b"HUMOCO_STAMP_MSG_V1"` (`19B`) | Blind message `H = SHA-256(tag \|\| target_cell_id \|\| bundle_root \|\| purpose \|\| epoch_month \|\| weight_class)` |
@@ -405,7 +405,7 @@ Served by every cell node (and transferable via QR). App chooses open `Active` l
 1. **Duration Factor `T(q)` with `7d` Quarter Grace:**
    - Given UTC quarter delta $\Delta q = \max(0, \text{retain\_until\_quarter} - \text{now\_q})$:
      $$T_{\text{raw}}(\Delta q) = \begin{cases} 1 & \text{if } \Delta q \le 12\ (\le 3\text{y}) \\ 2 & \text{if } 13 \le \Delta q \le 24\ (\le 6\text{y}) \\ 3 & \text{if } 25 \le \Delta q \le 36\ (\le 9\text{y}) \\ 4 & \text{if } 37 \le \Delta q \le 44\ (> 9\text{y}) \end{cases}$$
-   - During the first `QUARTER_GRACE_SECS` (`7d`) of a new UTC quarter, servers MUST accept the more favorable factor $T(q) = \min(T_{\text{raw}}(\text{now\_q}), T_{\text{raw}}(\text{now\_q} - 1))$.
+   - Because $T_{\text{raw}}$ is monotonically non-decreasing in $\Delta q$ (`delta_q(now_q) <= delta_q(now_q - 1)`), $\min(T_{\text{raw}}(\text{now\_q}), T_{\text{raw}}(\text{now\_q} - 1)) \equiv T_{\text{raw}}(\text{now\_q})$ identically (`humoco-proto/src/hmnn/allowance.rs`); a lagging client still in `now_q - 1` naturally supplies `T(now_q - 1) >= T(now_q)`, which satisfies `weight_class >= required` without any special-case branch.
 2. **Creation Rule (`depth == 0`, Home Cell ONLY):**
    - Client selects `initial_allowance ∈ {127, 255}` (`+1B` in `LockBatchItem`, `0B` in `701B LockEntry`).
    - Required creation weight: $W_{\text{create}} = (\text{initial\_allowance} + 1) \times T(q) \in \{128, 256, 512, 1024\}$.
@@ -678,9 +678,9 @@ $$\min(\text{local\_utc},\ \text{signed\_roster\_ts}) > \text{quarter\_end\_excl
 
 ## 8. Golden Test Vectors (KATs), Extended `TLA+` Verification & Acceptance Checklist
 
-### 8.1 Mandatory Known-Answer Tests (Day 1 in `humoco-proto/src/hmnn.rs`)
+### 8.1 Mandatory Known-Answer Tests (Day 1 in `humoco-proto/src/hmnn/`)
 
-Before implementing daemon networking, `humoco-proto/src/hmnn.rs` MUST lock deterministic KAT golden vectors across Rust native and `wasm32-unknown-unknown`:
+Before implementing daemon networking, `humoco-proto/src/hmnn/` MUST lock deterministic KAT golden vectors across Rust native and `wasm32-unknown-unknown`:
 1. **`KAT-01` (`HmnnAnchorParams` & `anchor_id`):** Fixed `network_id`, `creator_root_pub`, `retain_until_quarter = 8160` (`2040-Q1`) → verify exact 66-byte serialization, `anchor_id` under `HUMOCO_HMNN_ANCHOR_V1\0`, and non-collision with `HUMOCO_ANCHOR_MANIFEST_V1\0`.
 2. **`KAT-02` (`QuorumSigBundle` & `CommitQc`):** `N = 7`, `Q = 5`, deterministic Ed25519 keys sorted ascending; verify `signer_bitmap` bitmask (`0b0011_111` vs non-canonical high bits `0b1000_0000` rejected!), strict signature check, and `HmnnEquivocationProof` detection on two distinct `entry_hash` receipts.
 3. **`KAT-03` (`branch_allowance` 50/50 Inheritance & Conservation):** Exhaustive tree check across `initial_allowance ∈ {127, 255}`, `MAX_SPLITS_PER_PATH = 6` (`floor(M/2)` / `floor((M-1)/2)`), `MAX_PATH_DEPTH = 256`, proving `sum(covered) + sum(leaf) == initial_allowance + 1` and verifying that exhausting a `1 €` saboteur branch (`63` splits/hops) leaves sibling branches untouched.

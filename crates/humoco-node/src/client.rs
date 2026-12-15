@@ -9,8 +9,8 @@ use humoco_proto::hmnn::{
     client_blind_message, client_unblind_stamp, compute_stamp_message, derive_tweaked_pubkey,
     duration_factor_with_grace, epoch_month_of_utc_secs, required_create_weight,
     select_create_weight_class, select_postage_weight_class, BlindedClauseResponse,
-    ClauseCommitmentSet, CommitQc, DelegationCert, FederationDirectory, LockBatchRequest,
-    LockBatchResponse, RosterChainResponse, RosterCheckpoint, StampAttachment,
+    ClauseCommitmentSet, CommitQc, DelegationCert, FederationDirectory, HotKeyRevocation,
+    LockBatchRequest, LockBatchResponse, RosterChainResponse, RosterCheckpoint, StampAttachment,
     StampChallengeRequest, StampChallengeResponse, StampIssueRequest, StampIssueResponse,
     StampPurpose, CLIENT_FAILOVER_TIMEOUT_MS, OFFLINE_ZERO_RTT_FRESHNESS_SECS,
 };
@@ -92,29 +92,9 @@ impl ClientTransport for HttpClientTransport {
                 .await
                 .map_err(|e| NodeError::Internal(e.to_string()))?;
             if !status.is_success() {
-                if let Ok(eb) = serde_json::from_slice::<humoco_proto::hmnn::HmnnErrorBody>(&bytes) {
-                    if status.as_u16() == 429 {
-                        return Err(NodeError::QuotaExhausted {
-                            retry_after_secs: eb.retry_after.unwrap_or(1),
-                            bucket: "relay",
-                        });
-                    }
-                    if status.as_u16() == 409 && eb.error == "slot_conflict" {
-                        return Err(NodeError::SlotConflict {
-                            min_entry_hex: eb.min_entry_hex,
-                            max_entry_hex: eb.max_entry_hex,
-                        });
-                    }
-                    if status.as_u16() == 410 {
-                        return Err(NodeError::CellDraining);
-                    }
-                    if status.as_u16() == 422 && eb.error == "split_limit_exceeded" {
-                        return Err(NodeError::SplitLimitExceeded);
-                    }
-                    if status.as_u16() == 422 && eb.error == "create_foreign_cell_forbidden" {
-                        return Err(NodeError::CreateForeignCellForbidden);
-                    }
-                    return Err(NodeError::InvalidStamp(eb.message));
+                if let Ok(eb) = serde_json::from_slice::<humoco_proto::hmnn::HmnnErrorBody>(&bytes)
+                {
+                    return Err(NodeError::from_http_parts(status.as_u16(), eb, "relay"));
                 }
                 return Err(NodeError::Internal(format!("HTTP {status}")));
             }
@@ -287,7 +267,8 @@ pub fn plan_bundle_stamp_requirement(
     let mut has_depth_zero = false;
     let mut total_weight = 0u16;
     for (item, &avail) in req.items.iter().zip(parent_avail_allowances.iter()) {
-        let t_q = duration_factor_with_grace(item.anchor_params.retain_until_quarter, now_utc_secs)?;
+        let t_q =
+            duration_factor_with_grace(item.anchor_params.retain_until_quarter, now_utc_secs)?;
         if item.lock_entry.depth == 0 {
             has_depth_zero = true;
             let w = required_create_weight(item.initial_allowance, t_q)?;
@@ -347,7 +328,13 @@ pub async fn fetch_blind_stamp_attachment(
     let cert = DelegationCert::from_bytes(&cert_raw)?;
 
     let p_attr = derive_tweaked_pubkey(&cert.server_base_pub, purpose, epoch_month, weight_class)?;
-    let msg_h = compute_stamp_message(target_cell_id, bundle_root, purpose, epoch_month, weight_class);
+    let msg_h = compute_stamp_message(
+        target_cell_id,
+        bundle_root,
+        purpose,
+        epoch_month,
+        weight_class,
+    );
 
     let (blind_req, blind_state) = {
         let mut rng = rand::thread_rng();
@@ -375,8 +362,8 @@ pub async fn fetch_blind_stamp_attachment(
         )
         .await?;
 
-    let resp_raw = hex::decode(&issue_resp.blind_sig)
-        .map_err(|e| NodeError::InvalidStamp(e.to_string()))?;
+    let resp_raw =
+        hex::decode(&issue_resp.blind_sig).map_err(|e| NodeError::InvalidStamp(e.to_string()))?;
     let blind_resp = BlindedClauseResponse::from_bytes(&resp_raw)?;
     let cell_stamp = client_unblind_stamp(&blind_state, &blind_resp)?;
 
@@ -405,6 +392,7 @@ pub async fn submit_with_relay_failover(
         match transport.post_lock_quorum(url, raw.clone()).await {
             Ok(bytes) => return Ok(LockBatchResponse::from_bytes(&bytes)?),
             Err(e @ NodeError::SlotConflict { .. })
+            | Err(e @ NodeError::AnchorRootExists)
             | Err(e @ NodeError::CellDraining)
             | Err(e @ NodeError::SplitLimitExceeded)
             | Err(e @ NodeError::CreateForeignCellForbidden) => return Err(e),
@@ -430,31 +418,33 @@ pub fn verify_tip_only_zero_rtt(
     tip_qc: &CommitQc,
     roster: &RosterCheckpoint,
     directory: &FederationDirectory,
+    hot_key_revocations: &[HotKeyRevocation],
     local_freshness_ts: u64,
     now_utc_secs: u64,
 ) -> OfflineZeroRttVerdict {
     if now_utc_secs.saturating_sub(local_freshness_ts) > OFFLINE_ZERO_RTT_FRESHNESS_SECS {
         return OfflineZeroRttVerdict::Yellow;
     }
-    if now_utc_secs > roster.roster_valid_until {
+    if now_utc_secs > roster.roster_valid_until || now_utc_secs > directory.valid_until {
         return OfflineZeroRttVerdict::Yellow;
     }
     if tip_qc.network_id != roster.network_id || tip_qc.epoch_id != roster.epoch_id {
         return OfflineZeroRttVerdict::Yellow;
     }
-    if directory
-        .offender_proofs
-        .iter()
-        .any(|p| p.network_id == roster.network_id && p.epoch_id == roster.epoch_id)
-    {
-        // Conservative check: verify no signer in tip_qc is an exposed offender
-        for (i, op) in roster.operators.iter().enumerate() {
-            if (tip_qc.quorum_sigs.signer_bitmap & (1u64 << i)) != 0
-                && directory
-                    .offender_proofs
-                    .iter()
-                    .any(|p| p.lock_pub == op.lock_pub)
-            {
+    // Check all signers against cross-epoch offender proofs (<= roster.epoch_id) & active hot-key revocations
+    for (i, op) in roster.operators.iter().enumerate() {
+        if (tip_qc.quorum_sigs.signer_bitmap & (1u64 << i)) != 0 {
+            let is_offender = directory.offender_proofs.iter().any(|p| {
+                p.network_id == roster.network_id
+                    && p.epoch_id <= roster.epoch_id
+                    && p.lock_pub == op.lock_pub
+            });
+            let is_revoked = hot_key_revocations.iter().any(|r| {
+                r.network_id == roster.network_id
+                    && r.epoch_id == roster.epoch_id
+                    && r.old_lock_pub == op.lock_pub
+            });
+            if is_offender || is_revoked {
                 return OfflineZeroRttVerdict::Yellow;
             }
         }

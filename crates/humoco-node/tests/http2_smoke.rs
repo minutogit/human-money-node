@@ -3,8 +3,8 @@
 
 use curve25519_dalek::{constants::RISTRETTO_BASEPOINT_POINT, scalar::Scalar};
 use ed25519_dalek::{Signer, SigningKey};
-use humoco_proto::hmnn::*;
 use humoco_node::*;
+use humoco_proto::hmnn::*;
 use humoco_proto::{
     compute_root_mig_auth_digest, derive_slot, encode_quarter, hash_encrypted_payload,
     hash_pubkey_sha3, CausalOutputProof, LockEntry, HOP_ENCRYPTED_PAYLOAD_LEN,
@@ -34,7 +34,10 @@ async fn spawn_loopback_cell() -> LiveLoopbackCell {
     let mut urls = Vec::new();
     for _ in 0..4 {
         let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        urls.push(format!("http://127.0.0.1:{}", l.local_addr().unwrap().port()));
+        urls.push(format!(
+            "http://127.0.0.1:{}",
+            l.local_addr().unwrap().port()
+        ));
         listeners.push(l);
     }
     let issuer_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -165,8 +168,10 @@ async fn spawn_loopback_cell() -> LiveLoopbackCell {
     let mut engines = Vec::new();
     for (url, lock_sk) in sorted_urls.iter().zip(lock_sks.iter()) {
         let pos = urls.iter().position(|u| u == url).unwrap();
-        let listener =
-            std::mem::replace(&mut listeners[pos], TcpListener::bind("127.0.0.1:0").await.unwrap());
+        let listener = std::mem::replace(
+            &mut listeners[pos],
+            TcpListener::bind("127.0.0.1:0").await.unwrap(),
+        );
         let td = TempDir::new().unwrap();
         let storage = Arc::new(
             NodeStorage::open(&td.path().join("db.redb"), Some(&genesis.initial_roster)).unwrap(),
@@ -228,7 +233,11 @@ fn build_root_req(network_id: [u8; 32], seed: u8) -> ([u8; 32], LockBatchRequest
     };
     proof0.causal_sig = sender_sk.sign(&proof0.digest().unwrap()).to_bytes();
     let root_mig_sig = creator_sk
-        .sign(&compute_root_mig_auth_digest(&anchor_id, &slot0, &sender_pub))
+        .sign(&compute_root_mig_auth_digest(
+            &anchor_id,
+            &slot0,
+            &sender_pub,
+        ))
         .to_bytes();
     let entry0 = LockEntry {
         slot: slot0,
@@ -290,7 +299,11 @@ async fn live_tcp_client_routes_and_stamp_issue() {
 
     let http = reqwest::Client::new();
     let lock_bytes = http
-        .get(format!("{}/v1/lock/{}", cell.urls[1], hex::encode(anchor_id)))
+        .get(format!(
+            "{}/v1/lock/{}",
+            cell.urls[1],
+            hex::encode(anchor_id)
+        ))
         .send()
         .await
         .unwrap()
@@ -370,7 +383,10 @@ async fn live_tcp_s2s_delta_snapshot_pulse_and_auth_enforcement() {
     let delta_page = DeltaPageResponse::from_bytes(&delta_bytes).unwrap();
     assert!(!delta_page.records.is_empty());
 
-    let snap_bytes = peer_tr.get_snapshot(&cell.urls[1], 0, 0, None).await.unwrap();
+    let snap_bytes = peer_tr
+        .get_snapshot(&cell.urls[1], 0, 0, None)
+        .await
+        .unwrap();
     let snap_page = SnapshotPageResponse::from_bytes(&snap_bytes).unwrap();
     assert_eq!(snap_page.records.len(), 1);
 

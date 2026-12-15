@@ -67,7 +67,10 @@ async fn spawn_live_seven_node_cell() -> LiveSevenNodeCell {
     let mut urls = Vec::new();
     for _ in 0..7 {
         let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        urls.push(format!("http://127.0.0.1:{}", l.local_addr().unwrap().port()));
+        urls.push(format!(
+            "http://127.0.0.1:{}",
+            l.local_addr().unwrap().port()
+        ));
         listeners.push(l);
     }
     let home_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -423,16 +426,20 @@ async fn advance_six_splits_and_one_linear(
             }],
             stamp_attachment: None,
         };
-        let avail_for_hop = output_available_allowance(parent_stored, parent_has_change, 0).unwrap();
-        assert!(plan_bundle_stamp_requirement(&req, &[avail_for_hop], cell.now)
-            .unwrap()
-            .is_none());
+        let avail_for_hop =
+            output_available_allowance(parent_stored, parent_has_change, 0).unwrap();
+        assert!(
+            plan_bundle_stamp_requirement(&req, &[avail_for_hop], cell.now)
+                .unwrap()
+                .is_none()
+        );
         let resp = submit_with_relay_failover(client_tr, &cell.urls[1..4], &req)
             .await
             .unwrap();
         assert!(matches!(resp.results[0], BatchLockOutcome::CommitQc(_)));
 
-        let seed_bytes = decode_bs58_fixed::<32>(&secrets.recipient_seed, "recipient_seed").unwrap();
+        let seed_bytes =
+            decode_bs58_fixed::<32>(&secrets.recipient_seed, "recipient_seed").unwrap();
         current_eph = derive_owned_ephemeral_key(&next_holder.signing_key, &seed_bytes).unwrap();
         parent_stored = derive_child_allowance(parent_stored, parent_has_change, 0, 1)
             .unwrap()
@@ -520,8 +527,13 @@ async fn core_e2e_real_voucher_create_six_splits_and_foreign_postage() {
         retain_until_quarter: encode_quarter(2029, 4).unwrap(),
     };
 
-    let (voucher0, mut outputs, root_mig_sig, eph0) =
-        create_hmnn_core_voucher(&alice, &standard, &std_hash, &anchor_params, &creator_root_sk);
+    let (voucher0, mut outputs, root_mig_sig, eph0) = create_hmnn_core_voucher(
+        &alice,
+        &standard,
+        &std_hash,
+        &anchor_params,
+        &creator_root_sk,
+    );
 
     lock_depth_zero_root(
         &cell,
@@ -613,8 +625,13 @@ async fn core_e2e_offline_double_spend_detected_by_live_seven_node_cell() {
         retain_until_quarter: encode_quarter(2029, 4).unwrap(),
     };
 
-    let (voucher0, mut outputs_a, root_mig_sig, eph0) =
-        create_hmnn_core_voucher(&alice, &standard, &std_hash, &anchor_params, &creator_root_sk);
+    let (voucher0, mut outputs_a, root_mig_sig, eph0) = create_hmnn_core_voucher(
+        &alice,
+        &standard,
+        &std_hash,
+        &anchor_params,
+        &creator_root_sk,
+    );
     let mut outputs_b = outputs_a.clone();
 
     // Lock depth == 0

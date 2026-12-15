@@ -4,8 +4,8 @@
 
 use curve25519_dalek::{constants::RISTRETTO_BASEPOINT_POINT, scalar::Scalar};
 use ed25519_dalek::{Signer, SigningKey};
-use humoco_proto::hmnn::*;
 use humoco_node::*;
+use humoco_proto::hmnn::*;
 use humoco_proto::{
     compute_root_mig_auth_digest, derive_slot, encode_quarter, hash_encrypted_payload,
     hash_pubkey_sha3, quarter_end_exclusive_secs, CausalOutputProof, LockEntry,
@@ -47,7 +47,9 @@ impl SimPeerTransport {
 
     fn check_reachable(&self, url: &str) -> Result<Arc<NodeEngine>, NodeError> {
         if self.partitioned_urls.lock().contains(url) || self.offline_urls.lock().contains(url) {
-            return Err(NodeError::Internal(format!("simulated timeout/partition to {url}")));
+            return Err(NodeError::Internal(format!(
+                "simulated timeout/partition to {url}"
+            )));
         }
         self.nodes
             .lock()
@@ -307,7 +309,10 @@ impl DstCellCluster {
                 NodeConfig::default(),
             ));
             peer_transport.register(urls[i].clone(), engine.clone());
-            let coord = Arc::new(RelayCoordinator::new(engine.clone(), peer_transport.clone()));
+            let coord = Arc::new(RelayCoordinator::new(
+                engine.clone(),
+                peer_transport.clone(),
+            ));
             dirs.push(dir);
             engines.push(engine);
             coordinators.push(coord);
@@ -351,12 +356,7 @@ fn make_root_entry(
     retain_q: u16,
     seed: u8,
     has_change: bool,
-) -> (
-    HmnnAnchorParams,
-    LockEntry,
-    SigningKey,
-    Option<SigningKey>,
-) {
+) -> (HmnnAnchorParams, LockEntry, SigningKey, Option<SigningKey>) {
     let creator_sk = SigningKey::from_bytes(&[seed; 32]);
     let sender_sk = SigningKey::from_bytes(&[seed.wrapping_add(1); 32]);
     let recv_sk = SigningKey::from_bytes(&[seed.wrapping_add(2); 32]);
@@ -392,7 +392,11 @@ fn make_root_entry(
     };
     proof.causal_sig = sender_sk.sign(&proof.digest().unwrap()).to_bytes();
     let root_mig_sig = creator_sk
-        .sign(&compute_root_mig_auth_digest(&anchor_id, &slot, &sender_pub))
+        .sign(&compute_root_mig_auth_digest(
+            &anchor_id,
+            &slot,
+            &sender_pub,
+        ))
         .to_bytes();
     let entry = LockEntry {
         slot,
@@ -468,11 +472,7 @@ fn make_child_entry(
         encrypted_payload: payload,
         pow_nonce: 0,
     };
-    (
-        entry,
-        recv_sk,
-        if has_change { Some(chg_sk) } else { None },
-    )
+    (entry, recv_sk, if has_change { Some(chg_sk) } else { None })
 }
 
 #[tokio::test]
@@ -605,7 +605,10 @@ async fn dst_create_everyday_spends_and_foreign_postage() {
     let resp_paid = submit_with_relay_failover(&ct, &cluster.urls[2..5], &req_paid)
         .await
         .unwrap();
-    assert!(matches!(resp_paid.results[0], BatchLockOutcome::CommitQc(_)));
+    assert!(matches!(
+        resp_paid.results[0],
+        BatchLockOutcome::CommitQc(_)
+    ));
 }
 
 #[tokio::test]
@@ -771,11 +774,16 @@ async fn dst_partition_relay_failover_and_shadow_warmup_catchup() {
     let cluster = DstCellCluster::new(now);
     let ct = cluster.client_transport();
     let retain_q = encode_quarter(2028, 4).unwrap();
-    let (anchor_params, root_entry, _, _) = make_root_entry(cluster.network_id, retain_q, 200, false);
+    let (anchor_params, root_entry, _, _) =
+        make_root_entry(cluster.network_id, retain_q, 200, false);
 
     // Partition nodes 5 and 6 (2 out of 7 offline -> Q = 5 still healthy!)
-    cluster.peer_transport.set_partitioned(&cluster.urls[5], true);
-    cluster.peer_transport.set_partitioned(&cluster.urls[6], true);
+    cluster
+        .peer_transport
+        .set_partitioned(&cluster.urls[5], true);
+    cluster
+        .peer_transport
+        .set_partitioned(&cluster.urls[6], true);
 
     let mut req0 = LockBatchRequest {
         version: 1,
@@ -817,10 +825,20 @@ async fn dst_partition_relay_failover_and_shadow_warmup_catchup() {
     assert!(matches!(resp.results[0], BatchLockOutcome::CommitQc(_)));
 
     // Heal partition and run Shadow-Warm-Up on node 5 & node 6 -> both catch up with 0 gap!
-    cluster.peer_transport.set_partitioned(&cluster.urls[5], false);
-    cluster.peer_transport.set_partitioned(&cluster.urls[6], false);
-    assert!(cluster.coordinators[5].sync_catchup_and_warmup().await.unwrap());
-    assert!(cluster.coordinators[6].sync_catchup_and_warmup().await.unwrap());
+    cluster
+        .peer_transport
+        .set_partitioned(&cluster.urls[5], false);
+    cluster
+        .peer_transport
+        .set_partitioned(&cluster.urls[6], false);
+    assert!(cluster.coordinators[5]
+        .sync_catchup_and_warmup()
+        .await
+        .unwrap());
+    assert!(cluster.coordinators[6]
+        .sync_catchup_and_warmup()
+        .await
+        .unwrap());
     assert!(cluster.engines[5]
         .storage
         .get_slot(0, &root_entry.slot)
@@ -839,7 +857,8 @@ async fn dst_malicious_relay_and_429_retry_preserves_stamp() {
     let cluster = DstCellCluster::new(now);
     let ct = cluster.client_transport();
     let retain_q = encode_quarter(2028, 4).unwrap();
-    let (anchor_params, root_entry, _, _) = make_root_entry(cluster.network_id, retain_q, 210, false);
+    let (anchor_params, root_entry, _, _) =
+        make_root_entry(cluster.network_id, retain_q, 210, false);
 
     // 1. Foreign CREATE stamp forwarded by malicious relay MUST be rejected by siblings!
     let mut bad_req = LockBatchRequest {
@@ -867,7 +886,9 @@ async fn dst_malicious_relay_and_429_retry_preserves_stamp() {
         .await
         .unwrap(),
     );
-    let err = cluster.engines[1].process_lock_batch(&bad_req, false).unwrap_err();
+    let err = cluster.engines[1]
+        .process_lock_batch(&bad_req, false)
+        .unwrap_err();
     assert!(matches!(err, NodeError::CreateForeignCellForbidden));
 
     // 2. Exhaust foreign issuing-server sub-cap (25% of 5_000 = 1_250/day, burst 2_500)
@@ -960,7 +981,9 @@ async fn dst_malicious_relay_and_429_retry_preserves_stamp() {
     );
 
     // Hits 429 quota_exhausted on node 0
-    let q_err = cluster.engines[0].process_lock_batch(&paid_req, false).unwrap_err();
+    let q_err = cluster.engines[0]
+        .process_lock_batch(&paid_req, false)
+        .unwrap_err();
     assert!(matches!(q_err, NodeError::QuotaExhausted { .. }));
 
     // Advance SimClock by 1 day -> exact SAME StampAttachment succeeds with 0 stamp loss!
@@ -1015,7 +1038,7 @@ async fn dst_conflict_qc_e_healing_and_equivocation_removal() {
     let (mut spend_b, _, _) =
         make_child_entry(&anchor_params, root_entry.slot, 0, 1, &recv_sk, 66, false);
     spend_b.slot = spend_a.slot; // same slot, different child_lock/receiver -> competing LockEntry!
-    // Re-sign spend_b with matching slot
+                                 // Re-sign spend_b with matching slot
     let mut p_b = spend_b.causal_proof(anchor_params.anchor_id());
     p_b.causal_sig = recv_sk.sign(&p_b.digest().unwrap()).to_bytes();
     spend_b.causal_sig = p_b.causal_sig;
@@ -1045,12 +1068,16 @@ async fn dst_conflict_qc_e_healing_and_equivocation_removal() {
     // Node 0 sees spend_a first, then spend_b -> Conflict!
     let mut receipts_a = Vec::new();
     for i in 0..5 {
-        let r = cluster.engines[i].process_lock_batch(&req_a, false).unwrap();
+        let r = cluster.engines[i]
+            .process_lock_batch(&req_a, false)
+            .unwrap();
         if let BatchLockOutcome::Receipt(rec) = r.results[0].clone() {
             receipts_a.push(rec);
         }
     }
-    let err_conflict = cluster.engines[0].process_lock_batch(&req_b, false).unwrap_err();
+    let err_conflict = cluster.engines[0]
+        .process_lock_batch(&req_b, false)
+        .unwrap_err();
     assert!(matches!(err_conflict, NodeError::SlotConflict { .. }));
 
     // Child of unhealed Conflict MUST be rejected!
@@ -1075,7 +1102,9 @@ async fn dst_conflict_qc_e_healing_and_equivocation_removal() {
     let qc_a = CommitQc::from_receipts(&cluster.genesis.initial_roster.lock_pubkeys(), &receipts_a)
         .unwrap();
     cluster.engines[0].apply_commit_qcs(&[qc_a]).unwrap();
-    assert!(cluster.engines[0].process_lock_batch(&req_child, false).is_ok());
+    assert!(cluster.engines[0]
+        .process_lock_batch(&req_child, false)
+        .is_ok());
     assert!(matches!(
         cluster.engines[0].process_lock_batch(&req_b, false),
         Err(NodeError::SlotConflict { .. })
@@ -1089,7 +1118,8 @@ async fn dst_vm_rollback_self_freeze_and_epoch_snapshot_recovery() {
     let cluster = DstCellCluster::new(now);
     let ct = cluster.client_transport();
     let retain_q = encode_quarter(2028, 4).unwrap();
-    let (anchor_params, root_entry, _, _) = make_root_entry(cluster.network_id, retain_q, 80, false);
+    let (anchor_params, root_entry, _, _) =
+        make_root_entry(cluster.network_id, retain_q, 80, false);
 
     let mut req0 = LockBatchRequest {
         version: 1,
@@ -1120,12 +1150,14 @@ async fn dst_vm_rollback_self_freeze_and_epoch_snapshot_recovery() {
         .await
         .unwrap();
 
-    // Simulate VM rollback detection on node 6 (peers report higher write_seq = 99 for node 6)
-    let fake_peer_view = VmRollbackStamp {
-        epoch_id: 0,
-        write_seq: 99,
-        signing_state_hash: [0xAB; 32],
-    };
+    // Simulate VM rollback detection on node 6 (peers echo node 6's own signed stamp with write_seq = 99)
+    let fake_peer_view = VmRollbackStamp::sign_with_key(
+        &cluster.network_id,
+        0,
+        99,
+        [0xAB; 32],
+        &cluster.lock_sks[6],
+    );
     assert!(cluster.engines[6]
         .check_vm_rollback_against_peers(&[fake_peer_view])
         .unwrap());
@@ -1197,8 +1229,11 @@ async fn dst_draining_48h_stall_and_purge_retention_cap() {
         .unwrap();
 
     // Advance clock > 48h + 15m without heartbeat -> H4 roster_stalled (`HTTP 503`)
-    cluster.clock.advance_secs(ROSTER_STALL_TIMEOUT_SECS + LIVE_CLOCK_SKEW_SECS + 10);
-    let (child1, _, _) = make_child_entry(&anchor_params, root_entry.slot, 0, 1, &recv_sk, 95, false);
+    cluster
+        .clock
+        .advance_secs(ROSTER_STALL_TIMEOUT_SECS + LIVE_CLOCK_SKEW_SECS + 10);
+    let (child1, _, _) =
+        make_child_entry(&anchor_params, root_entry.slot, 0, 1, &recv_sk, 95, false);
     let req1 = LockBatchRequest {
         version: 1,
         items: vec![LockBatchItem {
@@ -1287,8 +1322,15 @@ async fn dst_max_path_depth_boundary_256_passes_step2_and_257_rejected() {
     let (anchor_params, root_entry, recv_sk, _) =
         make_root_entry(cluster.network_id, retain_q, 141, false);
 
-    let (d256, _, _) =
-        make_child_entry(&anchor_params, root_entry.slot, 0, MAX_PATH_DEPTH, &recv_sk, 142, false);
+    let (d256, _, _) = make_child_entry(
+        &anchor_params,
+        root_entry.slot,
+        0,
+        MAX_PATH_DEPTH,
+        &recv_sk,
+        142,
+        false,
+    );
     let req_256 = LockBatchRequest {
         version: 1,
         items: vec![LockBatchItem {
@@ -1395,8 +1437,7 @@ async fn build_signed_root_fixture(
 
 #[tokio::test]
 async fn dst_unstamped_depth0_delta_qc_validation() {
-    let (now, cluster, _, anchor_params, root_entry, _, qc0) =
-        build_signed_root_fixture(144).await;
+    let (now, cluster, _, anchor_params, root_entry, _, qc0) = build_signed_root_fixture(144).await;
     let retain_q = anchor_params.retain_until_quarter;
 
     // 1. Unseen depth=0 accepts unstamped delta iff matching valid CommitQc is attached
@@ -1724,7 +1765,8 @@ async fn dst_conflict_min_max_canonical_ordering() {
     pb.causal_sig = recv_sk.sign(&pb.digest().unwrap()).to_bytes();
     child_b.causal_sig = pb.causal_sig;
 
-    let (smaller_hex, larger_hex) = if child_a.entry_hash().unwrap() < child_b.entry_hash().unwrap() {
+    let (smaller_hex, larger_hex) = if child_a.entry_hash().unwrap() < child_b.entry_hash().unwrap()
+    {
         (
             hex::encode(child_a.to_wire_bytes().unwrap()),
             hex::encode(child_b.to_wire_bytes().unwrap()),
@@ -1758,8 +1800,13 @@ async fn dst_conflict_min_max_canonical_ordering() {
     };
 
     // Node 0: child_a then child_b
-    cluster.engines[0].process_lock_batch(&req_a, false).unwrap();
-    match cluster.engines[0].process_lock_batch(&req_b, false).unwrap_err() {
+    cluster.engines[0]
+        .process_lock_batch(&req_a, false)
+        .unwrap();
+    match cluster.engines[0]
+        .process_lock_batch(&req_b, false)
+        .unwrap_err()
+    {
         NodeError::SlotConflict {
             min_entry_hex,
             max_entry_hex,
@@ -1771,8 +1818,13 @@ async fn dst_conflict_min_max_canonical_ordering() {
     }
 
     // Node 1: child_b then child_a -> identical canonical order
-    cluster.engines[1].process_lock_batch(&req_b, false).unwrap();
-    match cluster.engines[1].process_lock_batch(&req_a, false).unwrap_err() {
+    cluster.engines[1]
+        .process_lock_batch(&req_b, false)
+        .unwrap();
+    match cluster.engines[1]
+        .process_lock_batch(&req_a, false)
+        .unwrap_err()
+    {
         NodeError::SlotConflict {
             min_entry_hex,
             max_entry_hex,
@@ -2047,9 +2099,15 @@ async fn dst_foreign_postage_debits_gcra_and_home_postage_bypasses() {
             .foreign_committed_entries,
         0
     );
-    let before_global = cluster.engines[0].gcra.lock().global_remaining_units(now * 1_000);
+    let before_global = cluster.engines[0]
+        .gcra
+        .lock()
+        .global_remaining_units(now * 1_000);
     cluster.engines[0].process_lock_batch(&req5, false).unwrap();
-    let after_global = cluster.engines[0].gcra.lock().global_remaining_units(now * 1_000);
+    let after_global = cluster.engines[0]
+        .gcra
+        .lock()
+        .global_remaining_units(now * 1_000);
     assert_eq!(before_global - after_global, 5);
     assert_eq!(
         cluster.engines[0]
@@ -2093,7 +2151,9 @@ async fn dst_foreign_postage_debits_gcra_and_home_postage_bypasses() {
         .await
         .unwrap(),
     );
-    assert!(cluster.engines[0].process_lock_batch(&req_home, false).is_ok());
+    assert!(cluster.engines[0]
+        .process_lock_batch(&req_home, false)
+        .is_ok());
     assert_eq!(
         cluster.engines[0]
             .storage
@@ -2103,20 +2163,31 @@ async fn dst_foreign_postage_debits_gcra_and_home_postage_bypasses() {
         5
     );
 
-    // Verify INGRESS_LOG persisted stamps on depth==0 & paid hops (8..=13) and None on free hops (1..=7)
+    // Verify INGRESS_LOG persisted CommitQCs on finalized hops (0..=7) and StampAttachment on unfinalized paid hops (8..=13)
     let page = cluster.engines[0].query_delta_page(0, 50).unwrap();
+    let depth0_rec = page
+        .records
+        .iter()
+        .find(|r| r.lock_entry.depth == 0 && r.commit_qc.is_some())
+        .expect("finalized depth 0 record must retain CommitQc in delta log");
+    assert!(depth0_rec.stamp_attachment.is_none());
     let stamped_depths: HashSet<u32> = page
         .records
         .iter()
         .filter(|r| r.stamp_attachment.is_some())
         .map(|r| r.lock_entry.depth)
         .collect();
-    assert!(stamped_depths.contains(&0));
     for d in 1..=7u32 {
-        assert!(!stamped_depths.contains(&d), "free depth {d} must not attach a stamp");
+        assert!(
+            !stamped_depths.contains(&d),
+            "free depth {d} must not attach a stamp"
+        );
     }
     for d in 8..=13u32 {
-        assert!(stamped_depths.contains(&d), "paid depth {d} must retain StampAttachment");
+        assert!(
+            stamped_depths.contains(&d),
+            "paid depth {d} must retain StampAttachment"
+        );
     }
 }
 
@@ -2162,7 +2233,9 @@ async fn dst_delta_paid_batch_with_qc_hint_finalizes_without_stamp() {
     }
     let qcs: Vec<CommitQc> = recs_per_slot
         .iter()
-        .map(|sr| CommitQc::from_receipts(&cluster.genesis.initial_roster.lock_pubkeys(), sr).unwrap())
+        .map(|sr| {
+            CommitQc::from_receipts(&cluster.genesis.initial_roster.lock_pubkeys(), sr).unwrap()
+        })
         .collect();
 
     // Sync parent chain onto node 6, then apply unstamped req5 with qc_hint + bypass_gcra=true
@@ -2209,7 +2282,9 @@ async fn dst_delta_paid_batch_with_qc_hint_finalizes_without_stamp() {
             .collect(),
         stamp_attachment: None,
     };
-    let delta_resp = cluster.engines[6].process_lock_batch(&req5_delta, true).unwrap();
+    let delta_resp = cluster.engines[6]
+        .process_lock_batch(&req5_delta, true)
+        .unwrap();
     assert!(delta_resp
         .results
         .iter()
@@ -2285,15 +2360,20 @@ async fn dst_apply_commit_qcs_ignores_mismatched_entry_hash_on_first_write() {
     };
 
     // Node 0 stores FirstWrite(child_a); Nodes 1..6 finalize child_b (`qc_b`)
-    cluster.engines[0].process_lock_batch(&req_a, false).unwrap();
+    cluster.engines[0]
+        .process_lock_batch(&req_a, false)
+        .unwrap();
     let mut recs_b = Vec::new();
     for i in 1..6 {
-        let r = cluster.engines[i].process_lock_batch(&req_b, false).unwrap();
+        let r = cluster.engines[i]
+            .process_lock_batch(&req_b, false)
+            .unwrap();
         if let BatchLockOutcome::Receipt(rec) = r.results[0].clone() {
             recs_b.push(rec);
         }
     }
-    let qc_b = CommitQc::from_receipts(&cluster.genesis.initial_roster.lock_pubkeys(), &recs_b).unwrap();
+    let qc_b =
+        CommitQc::from_receipts(&cluster.genesis.initial_roster.lock_pubkeys(), &recs_b).unwrap();
 
     // Calling apply_commit_qcs with qc_b on Node 0 (which has FirstWrite(child_a)) MUST NOT corrupt FirstWrite(a) with qc_b!
     cluster.engines[0].apply_commit_qcs(&[qc_b]).unwrap();
@@ -2343,7 +2423,10 @@ async fn dst_revoked_delegation_cert_maps_to_invalid_delegation_cert() {
     // Bump home cell min_cert_seq above cert_seq = 1 in directory -> must yield InvalidDelegationCert
     let mut updated_dir = cluster.directory.clone();
     updated_dir.allied_cells[0].min_cert_seq = 99;
-    cluster.engines[0].storage.store_directory(&updated_dir).unwrap();
+    cluster.engines[0]
+        .storage
+        .store_directory(&updated_dir)
+        .unwrap();
 
     assert!(matches!(
         cluster.engines[0].process_lock_batch(&req0, false),

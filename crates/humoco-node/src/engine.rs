@@ -13,9 +13,9 @@ use humoco_proto::hmnn::{
     derive_child_allowance, duration_factor_with_grace, quorum_threshold, required_create_weight,
     AnchorLockSlotView, AnchorLocksResponse, BatchLockOutcome, CellMode, CommitQc,
     DeltaPageResponse, EpochFrozenSnapshot, GovernanceProposal, HeartbeatPartialSig,
-    HmnnEquivocationProof, HmnnShardReceipt, HotKeyRevocation, LockBatchRequest,
-    LockBatchResponse, LockDelegation, NodeStatusResponse, ObservedPeerStamp, PeerPulsePayload,
-    QuorumSigBundle, RosterChainResponse, RosterCheckpoint, RosterHeartbeat, SnapshotPageResponse,
+    HmnnEquivocationProof, HmnnShardReceipt, HotKeyRevocation, LockBatchRequest, LockBatchResponse,
+    LockDelegation, NodeStatusResponse, ObservedPeerStamp, PeerPulsePayload, QuorumSigBundle,
+    RosterChainResponse, RosterCheckpoint, RosterHeartbeat, SnapshotPageResponse,
     SnapshotPartialSig, StampPurpose, VmRollbackStamp, WireSlotStateTag, LIVE_CLOCK_SKEW_SECS,
     MAX_ENTRIES_PER_ANCHOR, MAX_PATH_DEPTH, MAX_SPLITS_PER_PATH, PEER_AUTH_CLOCK_SKEW_SECS,
     PEER_NONCE_TTL_SECS, ROSTER_STALL_TIMEOUT_SECS,
@@ -50,6 +50,8 @@ pub struct NodeEngine {
     pub lock_pub: [u8; 32],
     /// Volatile 3-bucket GCRA rate limiter.
     pub gcra: Mutex<ForeignPostageGcra>,
+    /// Serializes slot/anchor/epoch state mutations to prevent concurrent TOCTOU equivocation.
+    write_lock: Mutex<()>,
     /// `true` when Shadow-Warm-Up finished and node signs new receipts.
     signing_ready: AtomicBool,
     /// `X-Hmnn-Nonce` replay window cache (`nonce_hex -> seen_at_secs`).
@@ -81,6 +83,7 @@ impl NodeEngine {
             lock_sk,
             lock_pub,
             gcra: Mutex::new(ForeignPostageGcra::new(cfg.custom_cell_rates)),
+            write_lock: Mutex::new(()),
             signing_ready: AtomicBool::new(!cfg.start_in_shadow_warmup),
             nonce_cache: Mutex::new(HashMap::new()),
             proposals: RwLock::new(Vec::new()),
@@ -133,6 +136,8 @@ impl NodeEngine {
     }
 
     /// Verifies `X-Hmnn-*` timestamp (`±60s`), `120s` nonce replay window, and active roster membership.
+    ///
+    /// `allow_candidate` MUST only be `true` on read-only sync routes (`/v1/sync/delta`, `/v1/snapshot/{epoch}`).
     #[allow(clippy::too_many_arguments)]
     pub fn verify_peer_auth(
         &self,
@@ -143,6 +148,7 @@ impl NodeEngine {
         method: &str,
         path_and_query: &str,
         raw_body: &[u8],
+        allow_candidate: bool,
     ) -> Result<[u8; 32], NodeError> {
         let peer_pub = humoco_proto::decode_hex_fixed::<32>(peer_pub_hex)
             .map_err(|e| NodeError::UnauthorizedPeer(e.to_string()))?;
@@ -169,7 +175,7 @@ impl NodeEngine {
             .get_roster(meta.active_roster_epoch)?
             .ok_or_else(|| NodeError::Internal("active roster missing".to_string()))?;
 
-        // Check peer is in active roster (or candidate proposal) and not revoked.
+        // Check peer is in active roster (or authenticated candidate proposal for read-only sync) and not revoked.
         let revoked = meta
             .hot_key_revocations
             .iter()
@@ -183,12 +189,13 @@ impl NodeEngine {
             .operators
             .iter()
             .any(|o| o.lock_pub == peer_pub);
-        let known_candidate = self.proposals.read().iter().any(|p| {
-            p.candidate_roster
-                .operators
-                .iter()
-                .any(|o| o.lock_pub == peer_pub)
-        });
+        let known_candidate = allow_candidate
+            && self.proposals.read().iter().any(|p| {
+                p.candidate_roster
+                    .operators
+                    .iter()
+                    .any(|o| o.lock_pub == peer_pub)
+            });
         if !known_active && !known_candidate {
             return Err(NodeError::UnauthorizedPeer(
                 "unknown X-Hmnn-Peer-Pub".to_string(),
@@ -235,6 +242,7 @@ impl NodeEngine {
         bypass_gcra: bool,
         target_epoch_override: Option<u32>,
     ) -> Result<LockBatchResponse, NodeError> {
+        let _write_guard = self.write_lock.lock();
         let meta = self.storage.get_cell_meta()?;
         if !bypass_gcra {
             self.ensure_write_allowed(&meta)?;
@@ -308,14 +316,20 @@ impl NodeEngine {
             {
                 return Err(NodeError::CreateForeignCellForbidden);
             }
-            let dir = self
-                .storage
-                .get_directory()?
-                .ok_or_else(|| NodeError::InvalidDelegationCert("FederationDirectory missing".to_string()))?;
+            let dir = self.storage.get_directory()?.ok_or_else(|| {
+                NodeError::InvalidDelegationCert("FederationDirectory missing".to_string())
+            })?;
+            if now_secs > dir.valid_until {
+                return Err(NodeError::InvalidDelegationCert(
+                    "FederationDirectory expired".to_string(),
+                ));
+            }
             let issuer_entry = dir
                 .find_allied_cell(&stamp.cert.issuer_cell_id)
                 .ok_or_else(|| {
-                    NodeError::InvalidDelegationCert("issuer cell missing from directory".to_string())
+                    NodeError::InvalidDelegationCert(
+                        "issuer cell missing from directory".to_string(),
+                    )
                 })?;
             let bundle_root = req.bundle_root()?;
             stamp
@@ -382,12 +396,15 @@ impl NodeEngine {
         enum PendingOutcome {
             AlreadyFinalized(CommitQc),
             AlreadyStored(HmnnShardReceipt),
-            NewCommit { slot: [u8; 32], entry_hash: [u8; 32] },
+            NewCommit {
+                slot: [u8; 32],
+                entry_hash: [u8; 32],
+            },
         }
         let mut pending_outcomes: Vec<PendingOutcome> = Vec::with_capacity(req.items.len());
 
-        let sign_allowed = self.is_signing_ready()
-            && !self.is_own_lock_key_revoked(&meta, active_roster.epoch_id);
+        let sign_allowed =
+            self.is_signing_ready() && !self.is_own_lock_key_revoked(&meta, active_roster.epoch_id);
         let my_op_idx = active_roster.operator_index_by_lock_pub(&self.lock_pub);
 
         for item in &req.items {
@@ -405,14 +422,17 @@ impl NodeEngine {
                 .entry_hash()
                 .map_err(|e| NodeError::InvalidWireFormat(e.to_string()))?;
 
-            // Check existing slot state in active epoch `epoch_id`.
-            let existing_in_epoch = self.storage.get_slot(epoch_id, &slot)?;
+            // Resolve existing slot across active `epoch_id` and prior epochs (`H3` invariant across cutover!).
+            let existing_with_ep = if let Some(rec) = self.storage.get_slot(epoch_id, &slot)? {
+                Some((epoch_id, rec))
+            } else {
+                self.storage.get_latest_slot(&slot)?
+            };
             let mut qc_hint_to_apply = item.qc_hint.clone();
             if let Some(qc) = &qc_hint_to_apply {
-                let qc_roster = self
-                    .storage
-                    .get_roster(qc.epoch_id)?
-                    .ok_or_else(|| NodeError::InvalidSignature("unknown CommitQc epoch".to_string()))?;
+                let qc_roster = self.storage.get_roster(qc.epoch_id)?.ok_or_else(|| {
+                    NodeError::InvalidSignature("unknown CommitQc epoch".to_string())
+                })?;
                 qc.verify_with_lock_pubkeys(&qc_roster.lock_pubkeys())?;
                 if qc.network_id != meta.network_id
                     || qc.slot != slot
@@ -422,7 +442,7 @@ impl NodeEngine {
                 }
             }
 
-            if let Some(existing) = &existing_in_epoch {
+            if let Some((existing_epoch_id, existing)) = existing_with_ep {
                 let existing_primary = existing.primary_entry()?;
                 let existing_hash = existing_primary
                     .entry_hash()
@@ -443,8 +463,8 @@ impl NodeEngine {
                                 .push(PendingOutcome::AlreadyFinalized(commit_qc.clone()));
                             continue;
                         }
-                        if let Some(competing_qc) = &item.qc_hint {
-                            // Two conflicting CommitQCs -> DualQcLocked tombstone!
+                        if let Some(competing_qc) = qc_hint_to_apply {
+                            // Two valid conflicting CommitQCs -> DualQcLocked tombstone (commit tombstone ONLY, never earlier uncommitted batch items!).
                             let mut tombstone = existing.clone();
                             tombstone.state = SlotState::DualQcLocked {
                                 entry_a_bytes: existing_primary
@@ -457,20 +477,20 @@ impl NodeEngine {
                                     .map_err(|e| NodeError::Internal(e.to_string()))?
                                     .to_vec(),
                                 qc_a: commit_qc.clone(),
-                                qc_b: competing_qc.clone(),
+                                qc_b: competing_qc,
                             };
-                            mutations.push(CommitSlotMutation {
-                                epoch_id,
-                                slot,
-                                anchor_id,
-                                anchor_params_bytes: item.anchor_params.to_bytes().to_vec(),
-                                is_new_slot: false,
-                                is_depth_zero: false,
-                                is_foreign_postage: false,
-                                record: tombstone,
-                                stamp_attachment: None,
-                            });
-                            self.storage.commit_slot_mutations(mutations)?;
+                            self.storage
+                                .commit_slot_mutations(vec![CommitSlotMutation {
+                                    epoch_id: existing_epoch_id,
+                                    slot,
+                                    anchor_id,
+                                    anchor_params_bytes: item.anchor_params.to_bytes().to_vec(),
+                                    is_new_slot: false,
+                                    is_depth_zero: false,
+                                    is_foreign_postage: false,
+                                    record: tombstone,
+                                    stamp_attachment: None,
+                                }])?;
                         }
                         return Err(NodeError::SlotConflict {
                             min_entry_hex: Some(hex::encode(
@@ -490,7 +510,24 @@ impl NodeEngine {
                         max_entry_bytes,
                     } => {
                         if let Some(qc) = qc_hint_to_apply {
+                            let (new_allow, new_splits, init_allow, w_units) = self
+                                .recompute_slot_metadata_for_winner(
+                                    &item.lock_entry,
+                                    &item.anchor_params,
+                                    &existing,
+                                    if item.lock_entry.depth == 0 {
+                                        Some(item.initial_allowance)
+                                    } else {
+                                        None
+                                    },
+                                    &batch_parents,
+                                    now_secs,
+                                )?;
                             let mut healed = existing.clone();
+                            healed.branch_allowance = new_allow;
+                            healed.path_split_count = new_splits;
+                            healed.initial_allowance = init_allow;
+                            healed.accounted_weight_units = w_units;
                             healed.state = SlotState::Finalized {
                                 entry_bytes: item
                                     .lock_entry
@@ -500,7 +537,7 @@ impl NodeEngine {
                                 commit_qc: qc.clone(),
                             };
                             mutations.push(CommitSlotMutation {
-                                epoch_id,
+                                epoch_id: existing_epoch_id,
                                 slot,
                                 anchor_id,
                                 anchor_params_bytes: item.anchor_params.to_bytes().to_vec(),
@@ -551,7 +588,7 @@ impl NodeEngine {
                                     commit_qc: qc.clone(),
                                 };
                                 mutations.push(CommitSlotMutation {
-                                    epoch_id,
+                                    epoch_id: existing_epoch_id,
                                     slot,
                                     anchor_id,
                                     anchor_params_bytes: item.anchor_params.to_bytes().to_vec(),
@@ -571,7 +608,9 @@ impl NodeEngine {
                                         return Err(NodeError::SelfFreeze);
                                     }
                                     let idx = my_op_idx.ok_or_else(|| {
-                                        NodeError::UnauthorizedPeer("not in active roster".to_string())
+                                        NodeError::UnauthorizedPeer(
+                                            "not in active roster".to_string(),
+                                        )
                                     })?;
                                     HmnnShardReceipt::sign(
                                         meta.network_id,
@@ -587,7 +626,7 @@ impl NodeEngine {
                             pending_outcomes.push(PendingOutcome::AlreadyStored(rec));
                             continue;
                         } else {
-                            // Competing valid entry on un-QC'd slot! Verify before tombstoning.
+                            // Competing valid entry on un-QC'd slot! Verify before tombstoning in `existing_epoch_id`.
                             let _ = self.validate_entry_and_allowance(
                                 item,
                                 &anchor_id,
@@ -615,7 +654,7 @@ impl NodeEngine {
                             // Persist deterministic Conflict tombstone immediately!
                             self.storage
                                 .commit_slot_mutations(vec![CommitSlotMutation {
-                                    epoch_id,
+                                    epoch_id: existing_epoch_id,
                                     slot,
                                     anchor_id,
                                     anchor_params_bytes: item.anchor_params.to_bytes().to_vec(),
@@ -630,28 +669,6 @@ impl NodeEngine {
                                 max_entry_hex: Some(hex::encode(max_bytes)),
                             });
                         }
-                    }
-                }
-            }
-
-            // Also check `H3` invariant: if slot was ALREADY healed via CommitQc in an earlier epoch,
-            // never sign a conflicting FirstWrite in this epoch!
-            if let Some((_prev_ep, prev_rec)) = self.storage.get_latest_slot(&slot)? {
-                if let SlotState::Finalized { commit_qc, .. } = &prev_rec.state {
-                    if commit_qc.entry_hash != entry_hash {
-                        let prev_entry = prev_rec.primary_entry()?;
-                        return Err(NodeError::SlotConflict {
-                            min_entry_hex: Some(hex::encode(
-                                prev_entry
-                                    .to_wire_bytes()
-                                    .map_err(|e| NodeError::Internal(e.to_string()))?,
-                            )),
-                            max_entry_hex: Some(hex::encode(
-                                item.lock_entry
-                                    .to_wire_bytes()
-                                    .map_err(|e| NodeError::Internal(e.to_string()))?,
-                            )),
-                        });
                     }
                 }
             }
@@ -868,7 +885,10 @@ impl NodeEngine {
                 .lock_entry
                 .entry_hash()
                 .map_err(|e| NodeError::InvalidWireFormat(e.to_string()))?;
-            match self.storage.ram_lookup_in_epoch(epoch_id, &item.lock_entry.slot) {
+            match self
+                .storage
+                .ram_lookup_in_epoch(epoch_id, &item.lock_entry.slot)
+            {
                 Some(cached) if cached.entry_hash == entry_hash && !cached.is_conflicted => {
                     // If a CommitQc hint arrived for an unfinalized slot, fall through to upgrade it.
                     if item.qc_hint.is_some() && !cached.is_finalized {
@@ -1039,13 +1059,19 @@ impl NodeEngine {
             )
             .map_err(|e| NodeError::InvalidSignature(e.to_string()))?;
 
-        let next_splits = parent_splits.saturating_add(u8::from(entry.change_pubkey_hash.is_some()));
+        let next_splits =
+            parent_splits.saturating_add(u8::from(entry.change_pubkey_hash.is_some()));
         if next_splits > MAX_SPLITS_PER_PATH {
             return Err(NodeError::SplitLimitExceeded);
         }
 
         let parent_has_change = parent_entry.change_pubkey_hash.is_some();
-        let outcome = derive_child_allowance(parent_allowance, parent_has_change, entry.output_branch, t_q)?;
+        let outcome = derive_child_allowance(
+            parent_allowance,
+            parent_has_change,
+            entry.output_branch,
+            t_q,
+        )?;
         let _ = meta; // keeps signature tidy
         Ok((
             outcome.stored_branch_allowance,
@@ -1054,10 +1080,61 @@ impl NodeEngine {
         ))
     }
 
+    fn recompute_slot_metadata_for_winner(
+        &self,
+        winner: &LockEntry,
+        anchor_params: &humoco_proto::hmnn::HmnnAnchorParams,
+        existing: &StoredSlotRecord,
+        override_initial_allowance: Option<u8>,
+        batch_parents: &HashMap<[u8; 32], (LockEntry, u8, u8)>,
+        now_secs: u64,
+    ) -> Result<(u8, u8, u8, u16), NodeError> {
+        let t_q = duration_factor_with_grace(anchor_params.retain_until_quarter, now_secs)?;
+        if winner.depth == 0 {
+            let init_allow = override_initial_allowance.unwrap_or(existing.initial_allowance);
+            let w_create = required_create_weight(init_allow, t_q)?;
+            return Ok((init_allow, 0, init_allow, w_create));
+        }
+        let (parent_entry, parent_allowance, parent_splits) = if let Some(in_batch) =
+            batch_parents.get(&winner.parent_slot)
+        {
+            in_batch.clone()
+        } else {
+            let (_ep, p_rec) = self
+                .storage
+                .get_latest_slot(&winner.parent_slot)?
+                .ok_or_else(|| {
+                    NodeError::Internal("parent_slot missing during Conflict healing".to_string())
+                })?;
+            (
+                p_rec.primary_entry()?,
+                p_rec.branch_allowance,
+                p_rec.path_split_count,
+            )
+        };
+        let next_splits =
+            parent_splits.saturating_add(u8::from(winner.change_pubkey_hash.is_some()));
+        let parent_has_change = parent_entry.change_pubkey_hash.is_some();
+        let outcome = derive_child_allowance(
+            parent_allowance,
+            parent_has_change,
+            winner.output_branch,
+            t_q,
+        )?;
+        Ok((
+            outcome.stored_branch_allowance,
+            next_splits,
+            0,
+            outcome.required_postage,
+        ))
+    }
+
     /// Heals local slots with verified `CommitQc`s (`QC_E`-healing; never overwrites a different `CommitQc` silently).
     pub fn apply_commit_qcs(&self, qcs: &[CommitQc]) -> Result<(), NodeError> {
+        let _write_guard = self.write_lock.lock();
         let meta = self.storage.get_cell_meta()?;
-        let epoch_id = meta.active_snapshot_epoch;
+        let now_secs = self.clock.now_utc_secs();
+        let empty_batch_parents = HashMap::new();
         let mut mutations = Vec::new();
         for qc in qcs {
             if qc.network_id != meta.network_id {
@@ -1069,7 +1146,7 @@ impl NodeEngine {
             if qc.verify_with_lock_pubkeys(&roster.lock_pubkeys()).is_err() {
                 continue;
             }
-            let Some(mut rec) = self.storage.get_slot(epoch_id, &qc.slot)? else {
+            let Some((slot_epoch_id, mut rec)) = self.storage.get_latest_slot(&qc.slot)? else {
                 continue;
             };
             let primary = rec.primary_entry()?;
@@ -1087,7 +1164,7 @@ impl NodeEngine {
                         commit_qc: qc.clone(),
                     };
                     mutations.push(CommitSlotMutation {
-                        epoch_id,
+                        epoch_id: slot_epoch_id,
                         slot: qc.slot,
                         anchor_id: rec.anchor_id,
                         anchor_params_bytes: am.anchor_params_bytes,
@@ -1106,23 +1183,39 @@ impl NodeEngine {
                         .map_err(|e| NodeError::Internal(e.to_string()))?;
                     let max_e = LockEntry::from_wire_bytes(max_entry_bytes)
                         .map_err(|e| NodeError::Internal(e.to_string()))?;
-                    let winner_bytes = if min_e.entry_hash().ok() == Some(qc.entry_hash) {
-                        min_entry_bytes.clone()
-                    } else if max_e.entry_hash().ok() == Some(qc.entry_hash) {
-                        max_entry_bytes.clone()
-                    } else {
-                        continue;
-                    };
+                    let (winner_entry, winner_bytes) =
+                        if min_e.entry_hash().ok() == Some(qc.entry_hash) {
+                            (min_e, min_entry_bytes.clone())
+                        } else if max_e.entry_hash().ok() == Some(qc.entry_hash) {
+                            (max_e, max_entry_bytes.clone())
+                        } else {
+                            continue;
+                        };
                     let am = self
                         .storage
                         .get_anchor_meta(&rec.anchor_id)?
                         .ok_or_else(|| NodeError::Internal("ANCHOR_META missing".to_string()))?;
+                    let anchor_params =
+                        humoco_proto::hmnn::HmnnAnchorParams::from_bytes(&am.anchor_params_bytes)?;
+                    let (new_allow, new_splits, init_allow, w_units) = self
+                        .recompute_slot_metadata_for_winner(
+                            &winner_entry,
+                            &anchor_params,
+                            &rec,
+                            None,
+                            &empty_batch_parents,
+                            now_secs,
+                        )?;
+                    rec.branch_allowance = new_allow;
+                    rec.path_split_count = new_splits;
+                    rec.initial_allowance = init_allow;
+                    rec.accounted_weight_units = w_units;
                     rec.state = SlotState::Finalized {
                         entry_bytes: winner_bytes,
                         commit_qc: qc.clone(),
                     };
                     mutations.push(CommitSlotMutation {
-                        epoch_id,
+                        epoch_id: slot_epoch_id,
                         slot: qc.slot,
                         anchor_id: rec.anchor_id,
                         anchor_params_bytes: am.anchor_params_bytes,
@@ -1144,22 +1237,46 @@ impl NodeEngine {
 
     /// Applies an incoming `GET /v1/sync/delta` page (bypassing GCRA rejections cleanly per `SPEC.md` §5.3/§7.2).
     pub fn apply_delta_page(&self, page: &DeltaPageResponse) -> Result<(), NodeError> {
-        for rec in &page.records {
-            let batch = LockBatchRequest {
-                version: 1,
-                items: vec![humoco_proto::hmnn::LockBatchItem {
+        let mut idx = 0usize;
+        while idx < page.records.len() {
+            let first = &page.records[idx];
+            // H3: Group consecutive unfinalized records sharing the same `batch_id > 0` so multi-item
+            // `bundle_root` reproduces verbatim against the shared `StampAttachment`.
+            let mut end = idx + 1;
+            if first.batch_id > 0 && first.commit_qc.is_none() {
+                while end < page.records.len() {
+                    let next = &page.records[end];
+                    if next.batch_id == first.batch_id
+                        && next.epoch_id == first.epoch_id
+                        && next.commit_qc.is_none()
+                    {
+                        end += 1;
+                    } else {
+                        break;
+                    }
+                }
+            }
+            let slice = &page.records[idx..end];
+            let items: Vec<humoco_proto::hmnn::LockBatchItem> = slice
+                .iter()
+                .map(|rec| humoco_proto::hmnn::LockBatchItem {
                     anchor_params: rec.anchor_params.clone(),
                     lock_entry: rec.lock_entry.clone(),
                     initial_allowance: rec.initial_allowance,
                     qc_hint: rec.commit_qc.clone(),
-                }],
-                stamp_attachment: rec.stamp_attachment.clone(),
+                })
+                .collect();
+            let stamp_attachment = slice.iter().find_map(|rec| rec.stamp_attachment.clone());
+            let batch = LockBatchRequest {
+                version: 1,
+                items,
+                stamp_attachment,
             };
-            // Ignore SlotConflict during delta replay since Conflict is already deterministically recorded.
-            match self.process_lock_batch_in_epoch(&batch, true, Some(rec.epoch_id)) {
+            match self.process_lock_batch_in_epoch(&batch, true, Some(first.epoch_id)) {
                 Ok(_) | Err(NodeError::SlotConflict { .. }) => {}
                 Err(e) => return Err(e),
             }
+            idx = end;
         }
         Ok(())
     }
@@ -1227,7 +1344,11 @@ impl NodeEngine {
     }
 
     /// Reads `GET /v1/sync/delta?since_seq=<u64>` response.
-    pub fn query_delta_page(&self, since_seq: u64, limit: usize) -> Result<DeltaPageResponse, NodeError> {
+    pub fn query_delta_page(
+        &self,
+        since_seq: u64,
+        limit: usize,
+    ) -> Result<DeltaPageResponse, NodeError> {
         let meta = self.storage.get_cell_meta()?;
         let sig_state = self.storage.get_signing_state()?;
         let (records, peer_head_seq, has_more) = self.storage.read_delta_page(since_seq, limit)?;
@@ -1238,7 +1359,7 @@ impl NodeEngine {
             peer_head_seq,
             next_since_seq,
             has_more,
-            vm_stamp: sig_state.vm_stamp(),
+            vm_stamp: sig_state.vm_stamp(&meta.network_id, &self.lock_sk),
             records,
         })
     }
@@ -1251,7 +1372,8 @@ impl NodeEngine {
         bucket_filter: Option<u8>,
     ) -> Result<SnapshotPageResponse, NodeError> {
         let (records, next_cursor, has_more) =
-            self.storage.read_snapshot_page(epoch_id, cursor, bucket_filter)?;
+            self.storage
+                .read_snapshot_page(epoch_id, cursor, bucket_filter)?;
         Ok(SnapshotPageResponse {
             version: 1,
             epoch_id,
@@ -1316,6 +1438,7 @@ impl NodeEngine {
 
     /// Step 1 of `EpochFrozenSnapshot(E)`: cut over new writes to `E + 1` (`slotE1`).
     pub fn begin_epoch_freeze(&self) -> Result<u32, NodeError> {
+        let _write_guard = self.write_lock.lock();
         let mut frozen_epoch = 0u32;
         self.storage.update_cell_meta(|meta| {
             frozen_epoch = meta.active_snapshot_epoch;
@@ -1328,13 +1451,26 @@ impl NodeEngine {
         Ok(frozen_epoch)
     }
 
-    /// Step 3 of `EpochFrozenSnapshot(E)`: computes deterministic 256-bucket digests & signs `snapshot_root`.
-    pub fn sign_frozen_snapshot(&self, frozen_epoch_id: u32) -> Result<(EpochFrozenSnapshot, SnapshotPartialSig), NodeError> {
+    /// Step 3 of `EpochFrozenSnapshot(E)`: computes deterministic 256-bucket digests & signs `signing_digest()`.
+    pub fn sign_frozen_snapshot(
+        &self,
+        frozen_epoch_id: u32,
+    ) -> Result<(EpochFrozenSnapshot, SnapshotPartialSig), NodeError> {
         let meta = self.storage.get_cell_meta()?;
+        if frozen_epoch_id >= meta.active_snapshot_epoch {
+            return Err(NodeError::InvalidWireFormat(
+                "cannot sign non-frozen active snapshot epoch".to_string(),
+            ));
+        }
         let roster = self
             .storage
             .get_roster(meta.active_roster_epoch)?
             .ok_or_else(|| NodeError::Internal("active roster missing".to_string()))?;
+        if self.is_own_lock_key_revoked(&meta, roster.epoch_id) {
+            return Err(NodeError::UnauthorizedPeer(
+                "revoked hot lock_pub cannot sign snapshot".to_string(),
+            ));
+        }
         let my_idx = roster
             .operator_index_by_lock_pub(&self.lock_pub)
             .ok_or_else(|| NodeError::UnauthorizedPeer("not in active roster".to_string()))?;
@@ -1342,7 +1478,22 @@ impl NodeEngine {
         let (buckets, locks_digest, acc_digest, root, d0_count, weight_units) = self
             .storage
             .compute_epoch_snapshot_digests(&meta.network_id, frozen_epoch_id)?;
-        let sig = self.lock_sk.sign(&root).to_bytes();
+        let snap = EpochFrozenSnapshot {
+            network_id: meta.network_id,
+            epoch_id: frozen_epoch_id,
+            roster_epoch_id: roster.epoch_id,
+            locks_digest,
+            accounting_digest: acc_digest,
+            snapshot_root: root,
+            finalized_depth0_count: d0_count,
+            finalized_weight_units: weight_units,
+            lock_quorum_sigs: QuorumSigBundle {
+                signer_bitmap: 0,
+                sigs: Vec::new(),
+            },
+        };
+        let digest = snap.signing_digest();
+        let sig = self.lock_sk.sign(&digest).to_bytes();
 
         let partial = SnapshotPartialSig {
             epoch_id: frozen_epoch_id,
@@ -1358,21 +1509,6 @@ impl NodeEngine {
             .or_default()
             .insert(my_idx, sig);
 
-        let snap = EpochFrozenSnapshot {
-            network_id: meta.network_id,
-            epoch_id: frozen_epoch_id,
-            roster_epoch_id: roster.epoch_id,
-            locks_digest,
-            accounting_digest: acc_digest,
-            snapshot_root: root,
-            finalized_depth0_count: d0_count,
-            finalized_weight_units: weight_units,
-            lock_quorum_sigs: QuorumSigBundle {
-                signer_bitmap: 0,
-                sigs: Vec::new(),
-            },
-        };
-        // Persist draft bucket digests once quorum completes via assemble_snapshot_partial
         let _ = buckets;
         Ok((snap, partial))
     }
@@ -1419,15 +1555,19 @@ impl NodeEngine {
         }))
     }
 
-    /// Verifies peer `VmRollbackStamp`s on restart (`H5`); latches `Self-Freeze` on VM rollback!
+    /// Verifies authentic self-signed `VmRollbackStamp`s on restart (`H5`); latches `Self-Freeze` on VM rollback!
     pub fn check_vm_rollback_against_peers(
         &self,
         observed_for_me: &[VmRollbackStamp],
     ) -> Result<bool, NodeError> {
+        let meta = self.storage.get_cell_meta()?;
         let local = self.storage.get_signing_state()?;
-        let local_stamp = local.vm_stamp();
+        let local_stamp = local.vm_stamp(&meta.network_id, &self.lock_sk);
         let mut rolled_back = false;
         for peer_view in observed_for_me {
+            if !peer_view.verify(&meta.network_id, &self.lock_pub) {
+                continue;
+            }
             if peer_view.write_seq > local_stamp.write_seq
                 || (peer_view.write_seq == local_stamp.write_seq
                     && peer_view.epoch_id == local_stamp.epoch_id
@@ -1466,7 +1606,7 @@ impl NodeEngine {
         Ok(PeerPulsePayload {
             sender_lock_pub: self.lock_pub,
             epoch_id: meta.active_roster_epoch,
-            vm_stamp: sig_state.vm_stamp(),
+            vm_stamp: sig_state.vm_stamp(&meta.network_id, &self.lock_sk),
             heartbeat_partial: hb_partial,
             snapshot_partial: None,
             hot_key_revocations: meta.hot_key_revocations,
@@ -1475,15 +1615,48 @@ impl NodeEngine {
         })
     }
 
+    /// Processes an HTTP-authenticated inbound `POST /v1/peer/pulse` payload (`C2`).
+    pub fn handle_authenticated_peer_pulse(
+        &self,
+        authenticated_peer_pub: [u8; 32],
+        pulse: &PeerPulsePayload,
+    ) -> Result<PeerPulsePayload, NodeError> {
+        if pulse.sender_lock_pub != authenticated_peer_pub {
+            return Err(NodeError::UnauthorizedPeer(
+                "PeerPulsePayload.sender_lock_pub mismatches X-Hmnn-Peer-Pub".to_string(),
+            ));
+        }
+        self.handle_peer_pulse(pulse)
+    }
+
     /// Processes an inbound `POST /v1/peer/pulse` payload and returns this node's response pulse.
-    pub fn handle_peer_pulse(&self, pulse: &PeerPulsePayload) -> Result<PeerPulsePayload, NodeError> {
+    pub fn handle_peer_pulse(
+        &self,
+        pulse: &PeerPulsePayload,
+    ) -> Result<PeerPulsePayload, NodeError> {
         let meta = self.storage.get_cell_meta()?;
         let roster = self
             .storage
             .get_roster(meta.active_roster_epoch)?
             .ok_or_else(|| NodeError::Internal("active roster missing".to_string()))?;
 
-        // Track peer VM stamp and verify our own stamp echoed back (`H5`)
+        // Track authentic peer VM stamp only for active non-revoked peers (`C2` + `H5`)
+        let sender_in_roster = roster
+            .operators
+            .iter()
+            .any(|o| o.lock_pub == pulse.sender_lock_pub);
+        let sender_revoked = meta
+            .hot_key_revocations
+            .iter()
+            .any(|r| r.epoch_id == roster.epoch_id && r.old_lock_pub == pulse.sender_lock_pub);
+        if !sender_in_roster || sender_revoked {
+            return Err(NodeError::UnauthorizedPeer(
+                "pulse sender not in active non-revoked roster".to_string(),
+            ));
+        }
+        if pulse
+            .vm_stamp
+            .verify(&meta.network_id, &pulse.sender_lock_pub)
         {
             let mut obs = self.observed_peer_stamps.lock();
             obs.entry(pulse.sender_lock_pub)
@@ -1518,99 +1691,101 @@ impl NodeEngine {
             }
         }
 
-        // Verify & store EquivocationProofs
+        // Verify & store EquivocationProofs (`M6`: check network_id, Roster_{eq.epoch_id} membership, and cap)
         for eq in &pulse.equivocation_proofs {
-            if eq.verify().is_ok() {
-                self.equivocations.lock().insert(eq.proof_id(), eq.clone());
+            if eq.network_id != meta.network_id {
+                continue;
+            }
+            if let Some(eq_roster) = self.storage.get_roster(eq.epoch_id)? {
+                if eq_roster
+                    .operators
+                    .iter()
+                    .any(|o| o.lock_pub == eq.lock_pub)
+                    && eq.verify().is_ok()
+                {
+                    let mut eq_map = self.equivocations.lock();
+                    if eq_map.len() < 512 {
+                        eq_map.insert(eq.proof_id(), eq.clone());
+                    }
+                }
             }
         }
 
         // Process RosterHeartbeat partial (STRICTLY for current active roster epoch!)
+        let now = self.clock.now_utc_secs();
         if let Some(hb_p) = &pulse.heartbeat_partial {
-            if hb_p.epoch_id == roster.epoch_id {
-                let now = self.clock.now_utc_secs();
-                if hb_p.bucket_ts % 3_600 == 0
-                    && hb_p.bucket_ts <= roster.roster_valid_until
-                    && hb_p.bucket_ts <= now.saturating_add(LIVE_CLOCK_SKEW_SECS)
-                {
-                    if let Some(op) = roster.operators.get(usize::from(hb_p.operator_idx)) {
-                        let roster_hash = roster.roster_hash()?;
-                        let digest = RosterHeartbeat::compute_digest(
-                            &meta.network_id,
-                            roster.epoch_id,
-                            &roster_hash,
-                            hb_p.bucket_ts,
-                        );
-                        if humoco_proto::verify_ed25519_strict(&op.lock_pub, &digest, &hb_p.sig)
-                            && !meta.hot_key_revocations.iter().any(|r| {
-                                r.epoch_id == roster.epoch_id && r.old_lock_pub == op.lock_pub
-                            })
-                        {
-                            let assembled = {
-                                let mut map = self.hb_partials.lock();
-                                let bucket_map =
-                                    map.entry((hb_p.epoch_id, hb_p.bucket_ts)).or_default();
-                                bucket_map.insert(hb_p.operator_idx, hb_p.sig);
-                                let req_q = quorum_threshold(roster.operators.len())?;
-                                if bucket_map.len() >= req_q {
-                                    let pairs = bucket_map
-                                        .iter()
-                                        .map(|(&idx, &sig)| (usize::from(idx), sig));
-                                    let bundle = QuorumSigBundle::from_indexed_sigs(
-                                        roster.operators.len(),
-                                        pairs,
-                                    )?;
-                                    Some(RosterHeartbeat {
-                                        network_id: meta.network_id,
-                                        epoch_id: roster.epoch_id,
-                                        roster_hash,
-                                        bucket_ts: hb_p.bucket_ts,
-                                        lock_quorum_sigs: bundle,
-                                    })
-                                } else {
-                                    None
-                                }
-                            };
-                            if let Some(hb) = assembled {
-                                hb.verify(&roster, now)?;
-                                self.storage.store_heartbeat(&hb)?;
+            if hb_p.epoch_id == roster.epoch_id
+                && hb_p.bucket_ts % 3_600 == 0
+                && hb_p.bucket_ts <= roster.roster_valid_until
+                && hb_p.bucket_ts <= now.saturating_add(LIVE_CLOCK_SKEW_SECS)
+            {
+                if let Some(op) = roster.operators.get(usize::from(hb_p.operator_idx)) {
+                    let roster_hash = roster.roster_hash()?;
+                    let digest = RosterHeartbeat::compute_digest(
+                        &meta.network_id,
+                        roster.epoch_id,
+                        &roster_hash,
+                        hb_p.bucket_ts,
+                    );
+                    if humoco_proto::verify_ed25519_strict(&op.lock_pub, &digest, &hb_p.sig)
+                        && !meta
+                            .hot_key_revocations
+                            .iter()
+                            .any(|r| r.epoch_id == roster.epoch_id && r.old_lock_pub == op.lock_pub)
+                    {
+                        let assembled = {
+                            let mut map = self.hb_partials.lock();
+                            map.retain(|&(ep, bts), _| {
+                                ep == roster.epoch_id && bts.saturating_add(4 * 3_600) >= now
+                            });
+                            let bucket_map =
+                                map.entry((hb_p.epoch_id, hb_p.bucket_ts)).or_default();
+                            bucket_map.insert(hb_p.operator_idx, hb_p.sig);
+                            let req_q = quorum_threshold(roster.operators.len())?;
+                            if bucket_map.len() >= req_q {
+                                let pairs = bucket_map
+                                    .iter()
+                                    .map(|(&idx, &sig)| (usize::from(idx), sig));
+                                let bundle = QuorumSigBundle::from_indexed_sigs(
+                                    roster.operators.len(),
+                                    pairs,
+                                )?;
+                                Some(RosterHeartbeat {
+                                    network_id: meta.network_id,
+                                    epoch_id: roster.epoch_id,
+                                    roster_hash,
+                                    bucket_ts: hb_p.bucket_ts,
+                                    lock_quorum_sigs: bundle,
+                                })
+                            } else {
+                                None
                             }
+                        };
+                        if let Some(hb) = assembled {
+                            hb.verify(&roster, now)?;
+                            self.storage.store_heartbeat(&hb)?;
                         }
                     }
                 }
             }
         }
 
-        // Process EpochFrozenSnapshot partial
+        // Process EpochFrozenSnapshot partial (`H5`: ignore active or already-finalized epochs & revoked keys)
         if let Some(sp) = &pulse.snapshot_partial {
-            if let Some(op) = roster.operators.get(usize::from(sp.operator_idx)) {
-                if humoco_proto::verify_ed25519_strict(
-                    &op.lock_pub,
-                    &sp.snapshot_root,
-                    &sp.sig,
-                ) {
-                    let assembled_bundle = {
-                        let mut map = self.snap_partials.lock();
-                        let s_map = map.entry((sp.epoch_id, sp.snapshot_root)).or_default();
-                        s_map.insert(sp.operator_idx, sp.sig);
-                        let req_q = quorum_threshold(roster.operators.len())?;
-                        if s_map.len() >= req_q {
-                            let pairs =
-                                s_map.iter().map(|(&idx, &sig)| (usize::from(idx), sig));
-                            Some(QuorumSigBundle::from_indexed_sigs(
-                                roster.operators.len(),
-                                pairs,
-                            )?)
-                        } else {
-                            None
-                        }
-                    };
-                    if let Some(bundle) = assembled_bundle {
+            if sp.epoch_id < meta.active_snapshot_epoch
+                && self.storage.get_frozen_snapshot(sp.epoch_id)?.is_none()
+            {
+                if let Some(op) = roster.operators.get(usize::from(sp.operator_idx)) {
+                    let is_revoked = meta
+                        .hot_key_revocations
+                        .iter()
+                        .any(|r| r.epoch_id == roster.epoch_id && r.old_lock_pub == op.lock_pub);
+                    if !is_revoked {
                         let (buckets, locks_d, acc_d, root, d0_count, w_units) = self
                             .storage
                             .compute_epoch_snapshot_digests(&meta.network_id, sp.epoch_id)?;
                         if root == sp.snapshot_root {
-                            let snap = EpochFrozenSnapshot {
+                            let mut snap = EpochFrozenSnapshot {
                                 network_id: meta.network_id,
                                 epoch_id: sp.epoch_id,
                                 roster_epoch_id: roster.epoch_id,
@@ -1619,16 +1794,51 @@ impl NodeEngine {
                                 snapshot_root: root,
                                 finalized_depth0_count: d0_count,
                                 finalized_weight_units: w_units,
-                                lock_quorum_sigs: bundle,
+                                lock_quorum_sigs: QuorumSigBundle {
+                                    signer_bitmap: 0,
+                                    sigs: Vec::new(),
+                                },
                             };
-                            snap.verify(&roster.lock_pubkeys())?;
-                            self.storage.store_frozen_snapshot(snap, buckets)?;
-                            // Unfreeze Self-Freeze cleanly upon EpochFrozenSnapshot reconciliation
-                            self.storage.update_cell_meta(|m| {
-                                m.self_freeze = false;
-                                Ok(())
-                            })?;
-                            self.finish_shadow_warmup();
+                            let signing_digest = snap.signing_digest();
+                            if humoco_proto::verify_ed25519_strict(
+                                &op.lock_pub,
+                                &signing_digest,
+                                &sp.sig,
+                            ) {
+                                let assembled_bundle = {
+                                    let mut map = self.snap_partials.lock();
+                                    map.retain(|&(ep, _), _| {
+                                        ep == meta.active_snapshot_epoch.saturating_sub(1)
+                                    });
+                                    let s_map =
+                                        map.entry((sp.epoch_id, sp.snapshot_root)).or_default();
+                                    s_map.insert(sp.operator_idx, sp.sig);
+                                    let req_q = quorum_threshold(roster.operators.len())?;
+                                    if s_map.len() >= req_q {
+                                        let pairs = s_map
+                                            .iter()
+                                            .map(|(&idx, &sig)| (usize::from(idx), sig));
+                                        Some(QuorumSigBundle::from_indexed_sigs(
+                                            roster.operators.len(),
+                                            pairs,
+                                        )?)
+                                    } else {
+                                        None
+                                    }
+                                };
+                                if let Some(bundle) = assembled_bundle {
+                                    snap.lock_quorum_sigs = bundle;
+                                    snap.verify(&roster.lock_pubkeys())?;
+                                    self.storage.store_frozen_snapshot(snap, buckets)?;
+                                    if sp.epoch_id == meta.active_snapshot_epoch.saturating_sub(1) {
+                                        self.storage.update_cell_meta(|m| {
+                                            m.self_freeze = false;
+                                            Ok(())
+                                        })?;
+                                        self.finish_shadow_warmup();
+                                    }
+                                }
+                            }
                         }
                     }
                 }
@@ -1643,22 +1853,68 @@ impl NodeEngine {
         self.proposals.read().clone()
     }
 
-    /// Submits or merges a cold-signed governance proposal (`POST /v1/governance/proposals`).
+    /// Submits or merges a cold-signed governance proposal (`POST /v1/governance/proposals`, `C1`).
     ///
-    /// Automatically activates `Roster_{E+1}` as soon as `verify_transition` passes!
+    /// Rejects unsigned proposals (`>= 1` valid `cur_roster` cold `gov_sk` signature required),
+    /// merges strictly by `(epoch_id, candidate_roster_hash)`, and activates `Roster_{E+1}` once `>= Q(K)`.
     pub fn submit_proposal(&self, proposal: GovernanceProposal) -> Result<bool, NodeError> {
+        const MAX_STORED_PROPOSALS: usize = 16;
+
         let meta = self.storage.get_cell_meta()?;
         let cur_roster = self
             .storage
             .get_roster(meta.active_roster_epoch)?
             .ok_or_else(|| NodeError::Internal("active roster missing".to_string()))?;
+        let next_epoch = cur_roster
+            .epoch_id
+            .checked_add(1)
+            .ok_or_else(|| NodeError::InvalidWireFormat("epoch_id overflow".to_string()))?;
 
-        // Validate candidate body upfront
+        // Validate candidate body, epoch, network_id, and strict per-signer cold signatures upfront
         proposal.candidate_roster.validate_body()?;
         if proposal.candidate_roster.network_id != meta.network_id {
             return Err(NodeError::InvalidWireFormat(
                 "proposal network_id mismatch".to_string(),
             ));
+        }
+        if proposal.epoch_id != next_epoch || proposal.candidate_roster.epoch_id != next_epoch {
+            return Err(NodeError::InvalidWireFormat(
+                "proposal epoch_id must equal active_roster_epoch + 1".to_string(),
+            ));
+        }
+
+        let prev_govs = cur_roster.gov_pubkeys();
+        let digest = proposal.candidate_roster.roster_hash()?;
+        let sigs = &proposal.candidate_roster.gov_quorum_sigs;
+        let popcount = sigs.signer_bitmap.count_ones() as usize;
+        if popcount == 0 {
+            return Err(NodeError::InvalidSignature(
+                "governance proposal requires at least 1 valid cold gov_sk signature".to_string(),
+            ));
+        }
+        if sigs.sigs.len() != popcount {
+            return Err(NodeError::InvalidWireFormat(
+                "proposal sigs length mismatches signer_bitmap popcount".to_string(),
+            ));
+        }
+        if prev_govs.len() < humoco_proto::hmnn::MAX_CELL_OPERATORS {
+            let valid_mask = (1u64 << prev_govs.len()) - 1;
+            if (sigs.signer_bitmap & !valid_mask) != 0 {
+                return Err(NodeError::InvalidWireFormat(
+                    "proposal signer_bitmap sets bit >= committee size".to_string(),
+                ));
+            }
+        }
+        let mut sig_pos = 0usize;
+        for (idx, pk) in prev_govs.iter().enumerate() {
+            if (sigs.signer_bitmap & (1u64 << idx)) != 0 {
+                if !humoco_proto::verify_ed25519_strict(pk, &digest, &sigs.sigs[sig_pos]) {
+                    return Err(NodeError::InvalidSignature(
+                        "invalid cold gov_sk signature on proposal".to_string(),
+                    ));
+                }
+                sig_pos += 1;
+            }
         }
 
         // Check if transition already reaches >= Q(K) and passes churn & notice rules
@@ -1679,11 +1935,10 @@ impl NodeEngine {
         }
 
         let mut props = self.proposals.write();
-        if let Some(existing) = props
-            .iter_mut()
-            .find(|p| p.epoch_id == proposal.epoch_id)
-        {
-            // Merge collected cold gov signatures
+        if let Some(existing) = props.iter_mut().find(|p| {
+            p.epoch_id == proposal.epoch_id && p.candidate_roster.roster_hash().ok() == Some(digest)
+        }) {
+            // Merge verified cold gov signatures for the SAME candidate_roster_hash
             let mut merged = Vec::new();
             let mut pos_e = 0usize;
             let mut pos_n = 0usize;
@@ -1691,17 +1946,23 @@ impl NodeEngine {
             let new_sigs = &proposal.candidate_roster.gov_quorum_sigs;
             for idx in 0..cur_roster.operators.len() {
                 let bit = 1u64 << idx;
+                let mut picked = None;
                 if (existing_sigs.signer_bitmap & bit) != 0 {
                     if let Some(s) = existing_sigs.sigs.get(pos_e) {
-                        merged.push((idx, *s));
+                        picked = Some(*s);
                     }
                     pos_e += 1;
                 }
                 if (new_sigs.signer_bitmap & bit) != 0 {
                     if let Some(s) = new_sigs.sigs.get(pos_n) {
-                        merged.push((idx, *s));
+                        if picked.is_none() {
+                            picked = Some(*s);
+                        }
                     }
                     pos_n += 1;
+                }
+                if let Some(s) = picked {
+                    merged.push((idx, s));
                 }
             }
             existing.candidate_roster.gov_quorum_sigs =
@@ -1722,6 +1983,11 @@ impl NodeEngine {
                 return Ok(true);
             }
         } else {
+            if props.len() >= MAX_STORED_PROPOSALS {
+                return Err(NodeError::InvalidWireFormat(
+                    "stored governance proposal capacity exceeded".to_string(),
+                ));
+            }
             props.push(proposal);
         }
         Ok(false)
@@ -1743,10 +2009,31 @@ impl NodeEngine {
         Ok(())
     }
 
-    /// Applies a cold-signed host relocation (`HUMOCO-LOCK-DELEGATE-V1`).
+    /// Applies a cold-signed host relocation (`HUMOCO-LOCK-DELEGATE-V1`) for an active roster operator (`M6`).
     pub fn apply_relocation(&self, del: LockDelegation) -> Result<(), NodeError> {
         del.verify()?;
+        let meta = self.storage.get_cell_meta()?;
+        let roster = self
+            .storage
+            .get_roster(meta.active_roster_epoch)?
+            .ok_or_else(|| NodeError::Internal("active roster missing".to_string()))?;
+        let active_match = roster
+            .operators
+            .iter()
+            .any(|o| o.gov_pub == del.gov_pub && o.lock_pub == del.lock_pub);
+        if !active_match {
+            return Err(NodeError::UnauthorizedPeer(
+                "relocation signer pair does not match active roster".to_string(),
+            ));
+        }
         self.storage.update_cell_meta(|m| {
+            if let Some(existing) = m.relocations.iter().find(|r| r.gov_pub == del.gov_pub) {
+                if del.issued_at <= existing.issued_at {
+                    return Err(NodeError::InvalidWireFormat(
+                        "relocation issued_at must be strictly monotonic".to_string(),
+                    ));
+                }
+            }
             m.relocations.retain(|r| r.gov_pub != del.gov_pub);
             m.relocations.push(del);
             Ok(())

@@ -2,17 +2,21 @@
 
 use clap::{Parser, Subcommand};
 use ed25519_dalek::SigningKey;
-use humoco_proto::hmnn::{CellGenesis, CellMode, OperatorEntry, QuorumSigBundle, RosterCheckpoint};
 use humoco_node::{
     build_notary_router, HttpAppState, HttpPeerTransport, NodeConfig, NodeEngine, NodeStorage,
     RelayCoordinator, SystemClock,
 };
+use humoco_proto::hmnn::{CellGenesis, CellMode, OperatorEntry, QuorumSigBundle, RosterCheckpoint};
 use rand::RngCore;
 use std::path::PathBuf;
 use std::sync::Arc;
 
 #[derive(Parser)]
-#[command(name = "humoco-node", version, about = "HuMoCo HMNN v2+ Blind Notary Node")]
+#[command(
+    name = "humoco-node",
+    version,
+    about = "HuMoCo HMNN v2+ Blind Notary Node"
+)]
 struct Cli {
     #[command(subcommand)]
     cmd: Command,
@@ -63,9 +67,15 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             let gov_sk = SigningKey::from_bytes(&gov);
             let lock_sk = SigningKey::from_bytes(&lock);
             println!("gov_sk_hex={}", hex::encode(gov_sk.to_bytes()));
-            println!("gov_pub_hex={}", hex::encode(gov_sk.verifying_key().to_bytes()));
+            println!(
+                "gov_pub_hex={}",
+                hex::encode(gov_sk.verifying_key().to_bytes())
+            );
             println!("lock_sk_hex={}", hex::encode(lock_sk.to_bytes()));
-            println!("lock_pub_hex={}", hex::encode(lock_sk.verifying_key().to_bytes()));
+            println!(
+                "lock_pub_hex={}",
+                hex::encode(lock_sk.verifying_key().to_bytes())
+            );
         }
         Command::Genesis {
             cell_name,
@@ -113,7 +123,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             };
             let genesis = CellGenesis::create_signed(now, nonce, cell_name, roster, &[&gov_sk])?;
             std::fs::write(&out, serde_json::to_vec_pretty(&genesis)?)?;
-            println!("wrote CellGenesis network_id={} to {}", hex::encode(genesis.verify()?), out.display());
+            println!(
+                "wrote CellGenesis network_id={} to {}",
+                hex::encode(genesis.verify()?),
+                out.display()
+            );
         }
         Command::Serve {
             listen,
@@ -128,7 +142,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             let lock_sk = SigningKey::from_bytes(&sk_bytes);
             let clock = Arc::new(SystemClock);
             let storage = Arc::new(NodeStorage::open(&db, Some(&cell_gen.initial_roster))?);
-            let engine = Arc::new(NodeEngine::new(storage, clock.clone(), lock_sk.clone(), NodeConfig::default()));
+            let engine = Arc::new(NodeEngine::new(
+                storage,
+                clock.clone(),
+                lock_sk.clone(),
+                NodeConfig::default(),
+            ));
             let transport = Arc::new(HttpPeerTransport::new(lock_sk, clock)?);
             let coordinator = Arc::new(RelayCoordinator::new(engine, transport));
             let router = build_notary_router(HttpAppState::new(coordinator));
@@ -137,7 +156,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             axum::serve(listener, router).await?;
         }
         Command::Status { url } => {
-            let body = reqwest::get(format!("{url}/v1/status")).await?.text().await?;
+            let body = reqwest::get(format!("{url}/v1/status"))
+                .await?
+                .text()
+                .await?;
             println!("{body}");
         }
     }

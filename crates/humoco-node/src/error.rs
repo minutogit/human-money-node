@@ -267,6 +267,35 @@ impl NodeError {
             ),
         }
     }
+
+    /// Reconstructs a structured `NodeError` from an HTTP error status and `HmnnErrorBody` (`L1`).
+    pub fn from_http_parts(status: u16, body: HmnnErrorBody, default_bucket: &'static str) -> Self {
+        match (status, body.error.as_str()) {
+            (400, _) => Self::InvalidWireFormat(body.message),
+            (403, _) => Self::UnauthorizedPeer(body.message),
+            (409, "anchor_root_exists") => Self::AnchorRootExists,
+            (409, "nonce_replay") => Self::NonceReplay,
+            (409, _) => Self::SlotConflict {
+                min_entry_hex: body.min_entry_hex,
+                max_entry_hex: body.max_entry_hex,
+            },
+            (410, _) => Self::CellDraining,
+            (422, "stamp_required") => Self::StampRequired,
+            (422, "invalid_delegation_cert") => Self::InvalidDelegationCert(body.message),
+            (422, "create_foreign_cell_forbidden") => Self::CreateForeignCellForbidden,
+            (422, "split_limit_exceeded") => Self::SplitLimitExceeded,
+            (422, "anchor_limit_exceeded") => Self::AnchorLimitExceeded,
+            (422, "invalid_signature") => Self::InvalidSignature(body.message),
+            (422, _) => Self::InvalidStamp(body.message),
+            (429, _) => Self::QuotaExhausted {
+                retry_after_secs: body.retry_after.unwrap_or(1),
+                bucket: default_bucket,
+            },
+            (503, "self_freeze") => Self::SelfFreeze,
+            (503, _) => Self::RosterStalled,
+            _ => Self::Internal(format!("HTTP {status}: {}", body.message)),
+        }
+    }
 }
 
 impl From<HmnnWireError> for NodeError {

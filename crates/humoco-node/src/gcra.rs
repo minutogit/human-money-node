@@ -5,7 +5,9 @@
 //! 2. Issuing server sub-bucket LRU (`10_000` entries, `floor(Q_cell_day * server_share_bps / 10_000)`).
 //! 3. Global foreign postage bucket (`Q_global_day = 50_000`, burst `100_000`).
 
-use humoco_proto::hmnn::{MAX_SERVER_SHARE_BPS, Q_CELL_DAY, Q_GLOBAL_BURST, Q_GLOBAL_DAY, SUB_BUCKET_LRU_CAP};
+use humoco_proto::hmnn::{
+    MAX_SERVER_SHARE_BPS, Q_CELL_DAY, Q_GLOBAL_BURST, Q_GLOBAL_DAY, SUB_BUCKET_LRU_CAP,
+};
 use std::collections::{HashMap, VecDeque};
 
 const MS_PER_DAY: u128 = 86_400_000;
@@ -124,12 +126,13 @@ impl ForeignPostageGcra {
             .get(&issuer_cell_id)
             .map(|s| s.tat_ms)
             .unwrap_or(0);
-        let new_cell_tat = eval_gcra(cell_tat, now_ms, cell_rate, cell_burst, units).map_err(
-            |wait_ms| GcraQuotaError {
-                retry_after_secs: wait_ms.div_ceil(1_000).max(1),
-                bucket: "partner_cell",
-            },
-        )?;
+        let new_cell_tat =
+            eval_gcra(cell_tat, now_ms, cell_rate, cell_burst, units).map_err(|wait_ms| {
+                GcraQuotaError {
+                    retry_after_secs: wait_ms.div_ceil(1_000).max(1),
+                    bucket: "partner_cell",
+                }
+            })?;
 
         let sub_key = (issuer_cell_id, server_id);
         let sub_tat = self
@@ -252,9 +255,7 @@ mod tests {
         // Server subcap becomes 25% of 20_000 = 5_000/day, burst 10_000
         gcra.try_consume(vip_cell, 1, 2_500, 5_000, now_ms).unwrap();
         gcra.try_consume(vip_cell, 1, 2_500, 5_000, now_ms).unwrap();
-        let err = gcra
-            .try_consume(vip_cell, 1, 2_500, 1, now_ms)
-            .unwrap_err();
+        let err = gcra.try_consume(vip_cell, 1, 2_500, 1, now_ms).unwrap_err();
         assert_eq!(err.bucket, "issuing_server_subcap");
     }
 
@@ -269,12 +270,16 @@ mod tests {
         let mut gcra = ForeignPostageGcra::new(overrides);
 
         // rate_per_day == 0 rejected even when units <= burst_units (both 0)
-        let err_zero = gcra.try_consume(zero_cell, 1, 2_500, 1, now_ms).unwrap_err();
+        let err_zero = gcra
+            .try_consume(zero_cell, 1, 2_500, 1, now_ms)
+            .unwrap_err();
         assert_eq!(err_zero.bucket, "partner_cell");
         assert_eq!(err_zero.retry_after_secs, 86_400);
 
         // units > burst_units rejected immediately (2501 > 2500 for 25% of 5_000)
-        let err_over = gcra.try_consume(cell_b, 1, 2_500, 2_501, now_ms).unwrap_err();
+        let err_over = gcra
+            .try_consume(cell_b, 1, 2_500, 2_501, now_ms)
+            .unwrap_err();
         assert_eq!(err_over.bucket, "issuing_server_subcap");
         assert_eq!(err_over.retry_after_secs, 86_400);
 

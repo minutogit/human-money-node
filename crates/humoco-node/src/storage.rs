@@ -82,8 +82,12 @@ pub struct SigningState {
 }
 
 impl SigningState {
-    /// Computes the deterministic SHA-256 VM-rollback stamp hash (`SPEC.md` §7.2).
-    pub fn vm_stamp(&self) -> VmRollbackStamp {
+    /// Computes the deterministic self-signed SHA-256 VM-rollback stamp (`SPEC.md` §7.2 & `H5`).
+    pub fn vm_stamp(
+        &self,
+        network_id: &[u8; 32],
+        lock_sk: &ed25519_dalek::SigningKey,
+    ) -> VmRollbackStamp {
         let mut h = Sha256::new();
         h.update(b"HUMOCO_HMNN_SIGNING_STATE_V1");
         h.update(self.epoch_id.to_le_bytes());
@@ -91,11 +95,13 @@ impl SigningState {
         h.update(self.count.to_le_bytes());
         h.update(self.xor_fingerprint);
         h.update([u8::from(self.corrupt)]);
-        VmRollbackStamp {
-            epoch_id: self.epoch_id,
-            write_seq: self.write_seq,
-            signing_state_hash: h.finalize().into(),
-        }
+        VmRollbackStamp::sign_with_key(
+            network_id,
+            self.epoch_id,
+            self.write_seq,
+            h.finalize().into(),
+            lock_sk,
+        )
     }
 
     fn fold_commit(&mut self, epoch_id: u32, slot: &[u8; 32], entry_hash: &[u8; 32]) {
@@ -232,6 +238,8 @@ pub struct CachedSlotInfo {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 struct StoredDeltaLogRecord {
     pub seq: u64,
+    #[serde(default)]
+    pub batch_id: u64,
     pub epoch_id: u32,
     pub anchor_params_bytes: Vec<u8>,
     pub lock_entry_bytes: Vec<u8>,
@@ -306,7 +314,10 @@ pub struct NodeStorage {
 
 impl NodeStorage {
     /// Opens or initializes `redb` database at `path` and warms the RAM pre-index.
-    pub fn open(path: &Path, initial_genesis_roster: Option<&RosterCheckpoint>) -> Result<Self, NodeError> {
+    pub fn open(
+        path: &Path,
+        initial_genesis_roster: Option<&RosterCheckpoint>,
+    ) -> Result<Self, NodeError> {
         let db = Database::create(path).map_err(|e| NodeError::Internal(e.to_string()))?;
         {
             let wtx = db
@@ -350,8 +361,8 @@ impl NodeStorage {
                         roster_bytes,
                         latest_heartbeat: None,
                     };
-                    let rec_bytes = serde_json::to_vec(&rec)
-                        .map_err(|e| NodeError::Internal(e.to_string()))?;
+                    let rec_bytes =
+                        serde_json::to_vec(&rec).map_err(|e| NodeError::Internal(e.to_string()))?;
                     roster_tbl
                         .insert(0, rec_bytes.as_slice())
                         .map_err(|e| NodeError::Internal(e.to_string()))?;
@@ -384,7 +395,8 @@ impl NodeStorage {
                         .map_err(|e| NodeError::Internal(e.to_string()))?;
                 }
             }
-            wtx.commit().map_err(|e| NodeError::Internal(e.to_string()))?;
+            wtx.commit()
+                .map_err(|e| NodeError::Internal(e.to_string()))?;
         }
 
         let storage = Self {
@@ -397,39 +409,130 @@ impl NodeStorage {
     }
 
     fn rebuild_ram_index_and_verify_signing_state(&self) -> Result<(), NodeError> {
-        let rtx = self
-            .db
-            .begin_read()
-            .map_err(|e| NodeError::Internal(e.to_string()))?;
-        let slot_tbl = rtx
-            .open_table(TABLE_SLOT_LOCKS)
-            .map_err(|e| NodeError::Internal(e.to_string()))?;
-        let mut by_ep = self.ram_by_epoch_slot.write();
-        let mut by_slot = self.ram_latest_by_slot.write();
-        by_ep.clear();
-        by_slot.clear();
-
-        for item in slot_tbl
-            .iter()
-            .map_err(|e| NodeError::Internal(e.to_string()))?
+        let mut integrity_failed = false;
         {
-            let (k_guard, v_guard) = item.map_err(|e| NodeError::Internal(e.to_string()))?;
-            let k = k_guard.value();
-            let epoch_id = u32::from_be_bytes([k[0], k[1], k[2], k[3]]);
-            let mut slot = [0u8; 32];
-            slot.copy_from_slice(&k[4..36]);
-            let rec: StoredSlotRecord = serde_json::from_slice(v_guard.value())
+            let rtx = self
+                .db
+                .begin_read()
                 .map_err(|e| NodeError::Internal(e.to_string()))?;
-            let info = cached_info_from_record(epoch_id, &rec)?;
-            by_ep.insert((epoch_id, slot), info.clone());
-            by_slot
-                .entry(slot)
-                .and_modify(|existing| {
-                    if epoch_id >= existing.epoch_id {
-                        *existing = info.clone();
+            let slot_tbl = rtx
+                .open_table(TABLE_SLOT_LOCKS)
+                .map_err(|e| NodeError::Internal(e.to_string()))?;
+            let mut by_ep = self.ram_by_epoch_slot.write();
+            let mut by_slot = self.ram_latest_by_slot.write();
+            by_ep.clear();
+            by_slot.clear();
+
+            for item in slot_tbl
+                .iter()
+                .map_err(|e| NodeError::Internal(e.to_string()))?
+            {
+                let (k_guard, v_guard) = item.map_err(|e| NodeError::Internal(e.to_string()))?;
+                let k = k_guard.value();
+                let epoch_id = u32::from_be_bytes([k[0], k[1], k[2], k[3]]);
+                let mut slot = [0u8; 32];
+                slot.copy_from_slice(&k[4..36]);
+                let rec: StoredSlotRecord = serde_json::from_slice(v_guard.value())
+                    .map_err(|e| NodeError::Internal(e.to_string()))?;
+                let info = cached_info_from_record(epoch_id, &rec)?;
+                by_ep.insert((epoch_id, slot), info.clone());
+                by_slot
+                    .entry(slot)
+                    .and_modify(|existing| {
+                        if epoch_id >= existing.epoch_id {
+                            *existing = info.clone();
+                        }
+                    })
+                    .or_insert(info);
+            }
+
+            // M2: Verify persistent `SIGNING_STATE` against `INGRESS_LOG` on restart.
+            let sig_tbl = rtx
+                .open_table(TABLE_SIGNING_STATE)
+                .map_err(|e| NodeError::Internal(e.to_string()))?;
+            if let Some(sig_guard) = sig_tbl
+                .get(0)
+                .map_err(|e| NodeError::Internal(e.to_string()))?
+            {
+                let sig_state: SigningState = serde_json::from_slice(sig_guard.value())
+                    .map_err(|e| NodeError::Internal(e.to_string()))?;
+                let log_tbl = rtx
+                    .open_table(TABLE_INGRESS_LOG)
+                    .map_err(|e| NodeError::Internal(e.to_string()))?;
+                let mut expected = SigningState::default();
+                for item in log_tbl
+                    .iter()
+                    .map_err(|e| NodeError::Internal(e.to_string()))?
+                {
+                    let (_, v) = item.map_err(|e| NodeError::Internal(e.to_string()))?;
+                    let rec: StoredDeltaLogRecord = serde_json::from_slice(v.value())
+                        .map_err(|e| NodeError::Internal(e.to_string()))?;
+                    let entry = LockEntry::from_wire_bytes(&rec.lock_entry_bytes)
+                        .map_err(|e| NodeError::Internal(e.to_string()))?;
+                    let entry_hash = entry
+                        .entry_hash()
+                        .map_err(|e| NodeError::Internal(e.to_string()))?;
+                    if rec.seq != expected.write_seq.saturating_add(1) {
+                        integrity_failed = true;
+                        break;
                     }
-                })
-                .or_insert(info);
+                    expected.write_seq = rec.seq;
+                    expected.fold_commit(rec.epoch_id, &entry.slot, &entry_hash);
+                }
+                if sig_state.corrupt
+                    || sig_state.write_seq != expected.write_seq
+                    || sig_state.count != expected.count
+                    || sig_state.xor_fingerprint != expected.xor_fingerprint
+                    || (expected.count > 0 && sig_state.epoch_id != expected.epoch_id)
+                {
+                    integrity_failed = true;
+                }
+            }
+        }
+
+        if integrity_failed {
+            let wtx = self
+                .db
+                .begin_write()
+                .map_err(|e| NodeError::Internal(e.to_string()))?;
+            {
+                let mut sig_tbl = wtx
+                    .open_table(TABLE_SIGNING_STATE)
+                    .map_err(|e| NodeError::Internal(e.to_string()))?;
+                let maybe_sig: Option<SigningState> = sig_tbl
+                    .get(0)
+                    .map_err(|e| NodeError::Internal(e.to_string()))?
+                    .map(|g| serde_json::from_slice(g.value()))
+                    .transpose()
+                    .map_err(|e| NodeError::Internal(e.to_string()))?;
+                if let Some(mut sig_state) = maybe_sig {
+                    sig_state.corrupt = true;
+                    let b = serde_json::to_vec(&sig_state)
+                        .map_err(|e| NodeError::Internal(e.to_string()))?;
+                    sig_tbl
+                        .insert(0, b.as_slice())
+                        .map_err(|e| NodeError::Internal(e.to_string()))?;
+                }
+                let mut cell_tbl = wtx
+                    .open_table(TABLE_CELL_STATE)
+                    .map_err(|e| NodeError::Internal(e.to_string()))?;
+                let maybe_meta: Option<CellPersistentMeta> = cell_tbl
+                    .get(0)
+                    .map_err(|e| NodeError::Internal(e.to_string()))?
+                    .map(|g| serde_json::from_slice(g.value()))
+                    .transpose()
+                    .map_err(|e| NodeError::Internal(e.to_string()))?;
+                if let Some(mut cell_meta) = maybe_meta {
+                    cell_meta.self_freeze = true;
+                    let b = serde_json::to_vec(&cell_meta)
+                        .map_err(|e| NodeError::Internal(e.to_string()))?;
+                    cell_tbl
+                        .insert(0, b.as_slice())
+                        .map_err(|e| NodeError::Internal(e.to_string()))?;
+                }
+            }
+            wtx.commit()
+                .map_err(|e| NodeError::Internal(e.to_string()))?;
         }
         Ok(())
     }
@@ -496,7 +599,8 @@ impl NodeStorage {
                 .map_err(|e| NodeError::Internal(e.to_string()))?;
             meta
         };
-        wtx.commit().map_err(|e| NodeError::Internal(e.to_string()))?;
+        wtx.commit()
+            .map_err(|e| NodeError::Internal(e.to_string()))?;
         Ok(updated)
     }
 
@@ -531,8 +635,8 @@ impl NodeStorage {
         else {
             return Ok(None);
         };
-        let rec: StoredRosterRecord =
-            serde_json::from_slice(guard.value()).map_err(|e| NodeError::Internal(e.to_string()))?;
+        let rec: StoredRosterRecord = serde_json::from_slice(guard.value())
+            .map_err(|e| NodeError::Internal(e.to_string()))?;
         Ok(Some(RosterCheckpoint::from_bytes(&rec.roster_bytes)?))
     }
 
@@ -555,8 +659,8 @@ impl NodeStorage {
             .map_err(|e| NodeError::Internal(e.to_string()))?
         {
             let (_k, v) = item.map_err(|e| NodeError::Internal(e.to_string()))?;
-            let rec: StoredRosterRecord =
-                serde_json::from_slice(v.value()).map_err(|e| NodeError::Internal(e.to_string()))?;
+            let rec: StoredRosterRecord = serde_json::from_slice(v.value())
+                .map_err(|e| NodeError::Internal(e.to_string()))?;
             checkpoints.push(RosterCheckpoint::from_bytes(&rec.roster_bytes)?);
             if rec.latest_heartbeat.is_some() {
                 latest_hb = rec.latest_heartbeat;
@@ -580,8 +684,7 @@ impl NodeStorage {
                 roster_bytes,
                 latest_heartbeat: None,
             };
-            let bytes =
-                serde_json::to_vec(&rec).map_err(|e| NodeError::Internal(e.to_string()))?;
+            let bytes = serde_json::to_vec(&rec).map_err(|e| NodeError::Internal(e.to_string()))?;
             tbl.insert(roster.epoch_id, bytes.as_slice())
                 .map_err(|e| NodeError::Internal(e.to_string()))?;
 
@@ -607,7 +710,8 @@ impl NodeStorage {
                 .insert(0, meta_bytes.as_slice())
                 .map_err(|e| NodeError::Internal(e.to_string()))?;
         }
-        wtx.commit().map_err(|e| NodeError::Internal(e.to_string()))?;
+        wtx.commit()
+            .map_err(|e| NodeError::Internal(e.to_string()))?;
         Ok(())
     }
 
@@ -658,7 +762,8 @@ impl NodeStorage {
                 .insert(0, meta_bytes.as_slice())
                 .map_err(|e| NodeError::Internal(e.to_string()))?;
         }
-        wtx.commit().map_err(|e| NodeError::Internal(e.to_string()))?;
+        wtx.commit()
+            .map_err(|e| NodeError::Internal(e.to_string()))?;
         Ok(())
     }
 
@@ -691,7 +796,8 @@ impl NodeStorage {
             tbl.insert(0, bytes.as_slice())
                 .map_err(|e| NodeError::Internal(e.to_string()))?;
         }
-        wtx.commit().map_err(|e| NodeError::Internal(e.to_string()))?;
+        wtx.commit()
+            .map_err(|e| NodeError::Internal(e.to_string()))?;
         Ok(())
     }
 
@@ -733,7 +839,10 @@ impl NodeStorage {
     }
 
     /// Reads `StoredAnchorMeta` for `anchor_id`.
-    pub fn get_anchor_meta(&self, anchor_id: &[u8; 32]) -> Result<Option<StoredAnchorMeta>, NodeError> {
+    pub fn get_anchor_meta(
+        &self,
+        anchor_id: &[u8; 32],
+    ) -> Result<Option<StoredAnchorMeta>, NodeError> {
         let rtx = self
             .db
             .begin_read()
@@ -798,7 +907,10 @@ impl NodeStorage {
     }
 
     /// Group-commits a batch of slot mutations + `INGRESS_LOG` + `SIGNING_STATE` atomically (`fdatasync` via redb commit).
-    pub fn commit_slot_mutations(&self, mutations: Vec<CommitSlotMutation>) -> Result<u64, NodeError> {
+    pub fn commit_slot_mutations(
+        &self,
+        mutations: Vec<CommitSlotMutation>,
+    ) -> Result<u64, NodeError> {
         if mutations.is_empty() {
             return Ok(self.get_signing_state()?.write_seq);
         }
@@ -847,6 +959,7 @@ impl NodeStorage {
                 serde_json::from_slice(g.value()).map_err(|e| NodeError::Internal(e.to_string()))?
             };
 
+            let batch_id = sig_state.write_seq.saturating_add(1);
             for m in mutations {
                 let sk = slot_key(m.epoch_id, &m.slot);
                 let rec_bytes = serde_json::to_vec(&m.record)
@@ -909,6 +1022,7 @@ impl NodeStorage {
                 };
                 let delta_rec = StoredDeltaLogRecord {
                     seq: sig_state.write_seq,
+                    batch_id,
                     epoch_id: m.epoch_id,
                     anchor_params_bytes: m.anchor_params_bytes,
                     lock_entry_bytes: primary_entry
@@ -930,13 +1044,13 @@ impl NodeStorage {
                 updated_ram.push((m.epoch_id, m.slot, cached));
             }
 
-            let sig_bytes = serde_json::to_vec(&sig_state)
-                .map_err(|e| NodeError::Internal(e.to_string()))?;
+            let sig_bytes =
+                serde_json::to_vec(&sig_state).map_err(|e| NodeError::Internal(e.to_string()))?;
             sig_tbl
                 .insert(0, sig_bytes.as_slice())
                 .map_err(|e| NodeError::Internal(e.to_string()))?;
-            let cell_bytes = serde_json::to_vec(&cell_meta)
-                .map_err(|e| NodeError::Internal(e.to_string()))?;
+            let cell_bytes =
+                serde_json::to_vec(&cell_meta).map_err(|e| NodeError::Internal(e.to_string()))?;
             cell_tbl
                 .insert(0, cell_bytes.as_slice())
                 .map_err(|e| NodeError::Internal(e.to_string()))?;
@@ -944,7 +1058,8 @@ impl NodeStorage {
             sig_state.write_seq
         };
 
-        wtx.commit().map_err(|e| NodeError::Internal(e.to_string()))?;
+        wtx.commit()
+            .map_err(|e| NodeError::Internal(e.to_string()))?;
 
         let mut by_ep = self.ram_by_epoch_slot.write();
         let mut by_slot = self.ram_latest_by_slot.write();
@@ -976,6 +1091,9 @@ impl NodeStorage {
         let log_tbl = rtx
             .open_table(TABLE_INGRESS_LOG)
             .map_err(|e| NodeError::Internal(e.to_string()))?;
+        let slot_tbl = rtx
+            .open_table(TABLE_SLOT_LOCKS)
+            .map_err(|e| NodeError::Internal(e.to_string()))?;
         let sig_tbl = rtx
             .open_table(TABLE_SIGNING_STATE)
             .map_err(|e| NodeError::Internal(e.to_string()))?;
@@ -1001,16 +1119,45 @@ impl NodeStorage {
             let (_, v) = item.map_err(|e| NodeError::Internal(e.to_string()))?;
             let stored: StoredDeltaLogRecord = serde_json::from_slice(v.value())
                 .map_err(|e| NodeError::Internal(e.to_string()))?;
+            let lock_entry = LockEntry::from_wire_bytes(&stored.lock_entry_bytes)
+                .map_err(|e| NodeError::Internal(e.to_string()))?;
+            let entry_hash = lock_entry
+                .entry_hash()
+                .map_err(|e| NodeError::Internal(e.to_string()))?;
+            // H3: Upgrade finalized entries with live CommitQc from SLOT_LOCKS and omit expired/batch-bound stamps
+            let mut commit_qc = stored.commit_qc;
+            let mut stamp_attachment = stored.stamp_attachment;
+            if commit_qc.is_none() {
+                let sk = slot_key(stored.epoch_id, &lock_entry.slot);
+                if let Some(guard) = slot_tbl
+                    .get(&sk)
+                    .map_err(|e| NodeError::Internal(e.to_string()))?
+                {
+                    let slot_rec: StoredSlotRecord = serde_json::from_slice(guard.value())
+                        .map_err(|e| NodeError::Internal(e.to_string()))?;
+                    if let SlotState::Finalized {
+                        commit_qc: live_qc, ..
+                    } = slot_rec.state
+                    {
+                        if live_qc.entry_hash == entry_hash {
+                            commit_qc = Some(live_qc);
+                            stamp_attachment = None;
+                        }
+                    }
+                }
+            } else {
+                stamp_attachment = None;
+            }
             out.push(DeltaRecord {
                 seq: stored.seq,
+                batch_id: stored.batch_id,
                 epoch_id: stored.epoch_id,
                 anchor_params: HmnnAnchorParams::from_bytes(&stored.anchor_params_bytes)?,
-                lock_entry: LockEntry::from_wire_bytes(&stored.lock_entry_bytes)
-                    .map_err(|e| NodeError::Internal(e.to_string()))?,
+                lock_entry,
                 initial_allowance: stored.initial_allowance,
                 branch_allowance: stored.branch_allowance,
-                stamp_attachment: stored.stamp_attachment,
-                commit_qc: stored.commit_qc,
+                stamp_attachment,
+                commit_qc,
             });
         }
         Ok((out, sig_state.write_seq, has_more))
@@ -1138,7 +1285,9 @@ impl NodeStorage {
                 SlotState::Finalized { entry_bytes, .. } => {
                     let e = LockEntry::from_wire_bytes(entry_bytes)
                         .map_err(|e| NodeError::Internal(e.to_string()))?;
-                    let ha = e.entry_hash().map_err(|e| NodeError::Internal(e.to_string()))?;
+                    let ha = e
+                        .entry_hash()
+                        .map_err(|e| NodeError::Internal(e.to_string()))?;
                     if e.depth == 0 || rec.accounted_weight_units > 0 {
                         if e.depth == 0 {
                             depth0_count += 1;
@@ -1212,8 +1361,32 @@ impl NodeStorage {
             tbl.insert(stored.snapshot.epoch_id, bytes.as_slice())
                 .map_err(|e| NodeError::Internal(e.to_string()))?;
         }
-        wtx.commit().map_err(|e| NodeError::Internal(e.to_string()))?;
+        wtx.commit()
+            .map_err(|e| NodeError::Internal(e.to_string()))?;
         Ok(())
+    }
+
+    /// Reads a frozen snapshot by `epoch_id` if finalized (`H5`).
+    pub fn get_frozen_snapshot(
+        &self,
+        epoch_id: u32,
+    ) -> Result<Option<StoredFrozenSnapshot>, NodeError> {
+        let rtx = self
+            .db
+            .begin_read()
+            .map_err(|e| NodeError::Internal(e.to_string()))?;
+        let tbl = rtx
+            .open_table(TABLE_SNAPSHOT_ROOTS)
+            .map_err(|e| NodeError::Internal(e.to_string()))?;
+        let Some(g) = tbl
+            .get(epoch_id)
+            .map_err(|e| NodeError::Internal(e.to_string()))?
+        else {
+            return Ok(None);
+        };
+        serde_json::from_slice(g.value())
+            .map(Some)
+            .map_err(|e| NodeError::Internal(e.to_string()))
     }
 
     /// Reads the latest finalized `EpochFrozenSnapshot` if any exists.
@@ -1237,7 +1410,11 @@ impl NodeStorage {
     }
 
     /// Purges anchors whose `retain_until_quarter` has passed `min(local_utc, signed_roster_ts) > quarter_end + 30d + 1d` (`H4`).
-    pub fn purge_expired(&self, local_utc_secs: u64, signed_roster_ts: u64) -> Result<usize, NodeError> {
+    pub fn purge_expired(
+        &self,
+        local_utc_secs: u64,
+        signed_roster_ts: u64,
+    ) -> Result<usize, NodeError> {
         let effective_ts = local_utc_secs.min(signed_roster_ts);
         let wtx = self
             .db
@@ -1314,7 +1491,8 @@ impl NodeStorage {
             }
         }
 
-        wtx.commit().map_err(|e| NodeError::Internal(e.to_string()))?;
+        wtx.commit()
+            .map_err(|e| NodeError::Internal(e.to_string()))?;
         if !purged_keys.is_empty() {
             let mut by_ep = self.ram_by_epoch_slot.write();
             let mut by_slot = self.ram_latest_by_slot.write();
@@ -1327,7 +1505,10 @@ impl NodeStorage {
     }
 }
 
-fn cached_info_from_record(epoch_id: u32, rec: &StoredSlotRecord) -> Result<CachedSlotInfo, NodeError> {
+fn cached_info_from_record(
+    epoch_id: u32,
+    rec: &StoredSlotRecord,
+) -> Result<CachedSlotInfo, NodeError> {
     let entry = rec.primary_entry()?;
     let entry_hash = entry
         .entry_hash()
@@ -1364,9 +1545,12 @@ fn snapshot_record_from_stored(
         LockEntry::from_wire_bytes(b).map_err(|e| NodeError::Internal(e.to_string()))
     };
     let (state, entry_a, entry_b, commit_qc) = match &rec.state {
-        SlotState::FirstWrite { entry_bytes, .. } => {
-            (WireSlotStateTag::FirstWrite, decode(entry_bytes)?, None, None)
-        }
+        SlotState::FirstWrite { entry_bytes, .. } => (
+            WireSlotStateTag::FirstWrite,
+            decode(entry_bytes)?,
+            None,
+            None,
+        ),
         SlotState::Conflict {
             min_entry_bytes,
             max_entry_bytes,

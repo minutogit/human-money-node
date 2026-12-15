@@ -15,6 +15,9 @@ use parking_lot::Mutex;
 use std::collections::HashMap;
 use std::sync::Arc;
 
+const MAX_CHALLENGE_SESSIONS: usize = 4_096;
+const MAX_SESSIONS_PER_TOKEN: usize = 16;
+
 struct StoredChallengeSession {
     created_at_secs: u64,
     auth_token: String,
@@ -65,8 +68,13 @@ impl StampIssuerService {
         req: StampChallengeRequest,
     ) -> Result<StampChallengeResponse, (StatusCode, HmnnErrorBody)> {
         let now = self.clock.now_utc_secs();
-        let purpose = parse_purpose_and_weight(req.purpose, req.weight_class)
-            .map_err(|e| err(StatusCode::UNPROCESSABLE_ENTITY, "invalid_stamp", e.to_string()))?;
+        let purpose = parse_purpose_and_weight(req.purpose, req.weight_class).map_err(|e| {
+            err(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "invalid_stamp",
+                e.to_string(),
+            )
+        })?;
         if req.epoch_month < self.cert.valid_from_month
             || req.epoch_month > self.cert.valid_until_month
             || !is_valid_stamp_epoch_month(req.epoch_month, now)
@@ -96,14 +104,27 @@ impl StampIssuerService {
         let mut rng = rand::thread_rng();
         let (commitments, nonces) =
             issuer_start_blind_session(&mut rng, purpose, req.epoch_month, req.weight_class);
-        let cert_hex = hex::encode(
-            self.cert
-                .to_bytes()
-                .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, "internal_error", e.to_string()))?,
-        );
+        let cert_hex = hex::encode(self.cert.to_bytes().map_err(|e| {
+            err(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "internal_error",
+                e.to_string(),
+            )
+        })?);
 
         let mut sessions = self.sessions.lock();
         sessions.retain(|_, s| now.saturating_sub(s.created_at_secs) <= 60);
+        let token_sessions = sessions
+            .values()
+            .filter(|s| s.auth_token == req.auth_token)
+            .count();
+        if sessions.len() >= MAX_CHALLENGE_SESSIONS || token_sessions >= MAX_SESSIONS_PER_TOKEN {
+            return Err(err(
+                StatusCode::TOO_MANY_REQUESTS,
+                "quota_exhausted",
+                "too many active blind stamp challenge sessions",
+            ));
+        }
         sessions.insert(
             commitments.session_id,
             StoredChallengeSession {
@@ -127,12 +148,27 @@ impl StampIssuerService {
         req: StampIssueRequest,
     ) -> Result<StampIssueResponse, (StatusCode, HmnnErrorBody)> {
         let now = self.clock.now_utc_secs();
-        let purpose = parse_purpose_and_weight(req.purpose, req.weight_class)
-            .map_err(|e| err(StatusCode::UNPROCESSABLE_ENTITY, "invalid_stamp", e.to_string()))?;
-        let raw_blind = hex::decode(&req.blinded_msg)
-            .map_err(|_| err(StatusCode::BAD_REQUEST, "invalid_wire_format", "invalid blinded_msg hex"))?;
-        let blind_req = BlindedClauseRequest::from_bytes(&raw_blind)
-            .map_err(|e| err(StatusCode::BAD_REQUEST, "invalid_wire_format", e.to_string()))?;
+        let purpose = parse_purpose_and_weight(req.purpose, req.weight_class).map_err(|e| {
+            err(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "invalid_stamp",
+                e.to_string(),
+            )
+        })?;
+        let raw_blind = hex::decode(&req.blinded_msg).map_err(|_| {
+            err(
+                StatusCode::BAD_REQUEST,
+                "invalid_wire_format",
+                "invalid blinded_msg hex",
+            )
+        })?;
+        let blind_req = BlindedClauseRequest::from_bytes(&raw_blind).map_err(|e| {
+            err(
+                StatusCode::BAD_REQUEST,
+                "invalid_wire_format",
+                e.to_string(),
+            )
+        })?;
 
         let session = {
             let mut sessions = self.sessions.lock();
@@ -187,13 +223,21 @@ impl StampIssuerService {
         );
         let mut rng = rand::thread_rng();
         let resp = issuer_sign_blinded_clause(&mut rng, session.nonces, &x_attr, &blind_req)
-            .map_err(|e| err(StatusCode::UNPROCESSABLE_ENTITY, "invalid_stamp", e.to_string()))?;
+            .map_err(|e| {
+                err(
+                    StatusCode::UNPROCESSABLE_ENTITY,
+                    "invalid_stamp",
+                    e.to_string(),
+                )
+            })?;
 
-        let cert_hex = hex::encode(
-            self.cert
-                .to_bytes()
-                .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, "internal_error", e.to_string()))?,
-        );
+        let cert_hex = hex::encode(self.cert.to_bytes().map_err(|e| {
+            err(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "internal_error",
+                e.to_string(),
+            )
+        })?);
         Ok(StampIssueResponse {
             delegation_cert: cert_hex,
             blind_sig: hex::encode(resp.to_bytes()),

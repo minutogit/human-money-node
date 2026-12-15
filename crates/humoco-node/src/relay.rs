@@ -62,7 +62,10 @@ pub struct HttpPeerTransport {
 
 impl HttpPeerTransport {
     /// Creates an HTTP/2 keep-alive transport signing outbound peer envelopes with `lock_sk`.
-    pub fn new(lock_sk: ed25519_dalek::SigningKey, clock: Arc<dyn Clock>) -> Result<Self, NodeError> {
+    pub fn new(
+        lock_sk: ed25519_dalek::SigningKey,
+        clock: Arc<dyn Clock>,
+    ) -> Result<Self, NodeError> {
         let client = reqwest::Client::builder()
             .timeout(Duration::from_secs(5))
             .pool_max_idle_per_host(8)
@@ -198,8 +201,7 @@ impl PeerTransport for HttpPeerTransport {
         pulse: &'a PeerPulsePayload,
     ) -> BoxFuture<'a, Result<PeerPulsePayload, NodeError>> {
         Box::pin(async move {
-            let body =
-                serde_json::to_vec(pulse).map_err(|e| NodeError::Internal(e.to_string()))?;
+            let body = serde_json::to_vec(pulse).map_err(|e| NodeError::Internal(e.to_string()))?;
             let headers = self.auth_headers("POST", "/v1/peer/pulse", &body);
             let url = format!("{peer_url}/v1/peer/pulse");
             let mut req = self
@@ -229,31 +231,7 @@ impl PeerTransport for HttpPeerTransport {
 
 fn parse_http_error(status: u16, bytes: &[u8]) -> NodeError {
     if let Ok(body) = serde_json::from_slice::<humoco_proto::hmnn::HmnnErrorBody>(bytes) {
-        return match (status, body.error.as_str()) {
-            (400, _) => NodeError::InvalidWireFormat(body.message),
-            (403, _) => NodeError::UnauthorizedPeer(body.message),
-            (409, "anchor_root_exists") => NodeError::AnchorRootExists,
-            (409, "nonce_replay") => NodeError::NonceReplay,
-            (409, _) => NodeError::SlotConflict {
-                min_entry_hex: body.min_entry_hex,
-                max_entry_hex: body.max_entry_hex,
-            },
-            (410, _) => NodeError::CellDraining,
-            (422, "stamp_required") => NodeError::StampRequired,
-            (422, "invalid_delegation_cert") => NodeError::InvalidDelegationCert(body.message),
-            (422, "create_foreign_cell_forbidden") => NodeError::CreateForeignCellForbidden,
-            (422, "split_limit_exceeded") => NodeError::SplitLimitExceeded,
-            (422, "anchor_limit_exceeded") => NodeError::AnchorLimitExceeded,
-            (422, "invalid_signature") => NodeError::InvalidSignature(body.message),
-            (422, _) => NodeError::InvalidStamp(body.message),
-            (429, _) => NodeError::QuotaExhausted {
-                retry_after_secs: body.retry_after.unwrap_or(1),
-                bucket: "remote_peer",
-            },
-            (503, "self_freeze") => NodeError::SelfFreeze,
-            (503, _) => NodeError::RosterStalled,
-            _ => NodeError::Internal(format!("HTTP {status}: {}", body.message)),
-        };
+        return NodeError::from_http_parts(status, body, "remote_peer");
     }
     NodeError::Internal(format!("HTTP {status}"))
 }
@@ -320,14 +298,32 @@ impl RelayCoordinator {
             }));
         }
 
-        // Collect per-item receipts or CommitQcs
         let item_count = req.items.len();
+        let expected_hashes: Vec<[u8; 32]> = req
+            .items
+            .iter()
+            .map(|it| {
+                it.lock_entry
+                    .entry_hash()
+                    .map_err(|e| NodeError::InvalidWireFormat(e.to_string()))
+            })
+            .collect::<Result<Vec<_>, _>>()?;
         let mut receipts_per_item: Vec<Vec<HmnnShardReceipt>> = vec![Vec::new(); item_count];
         let mut finalized_qcs: Vec<Option<CommitQc>> = vec![None; item_count];
+        let mut sibling_qcs_to_heal: Vec<CommitQc> = Vec::new();
+        let mut fallback_conflict: Option<NodeError> = None;
 
         for (i, out) in local_resp.results.iter().enumerate() {
             match out {
-                BatchLockOutcome::CommitQc(qc) => finalized_qcs[i] = Some(qc.clone()),
+                BatchLockOutcome::CommitQc(qc) => {
+                    if qc.network_id == roster.network_id
+                        && qc.epoch_id == roster.epoch_id
+                        && qc.slot == req.items[i].lock_entry.slot
+                        && qc.entry_hash == expected_hashes[i]
+                    {
+                        finalized_qcs[i] = Some(qc.clone());
+                    }
+                }
                 BatchLockOutcome::Receipt(rec) => {
                     if rec.sig != [0u8; 64] {
                         receipts_per_item[i].push(rec.clone());
@@ -348,15 +344,33 @@ impl RelayCoordinator {
                             for (i, outcome) in peer_resp.results.into_iter().enumerate() {
                                 match outcome {
                                     BatchLockOutcome::CommitQc(qc) => {
-                                        if qc.verify_with_lock_pubkeys(&lock_pubs).is_ok() {
+                                        if qc.network_id == roster.network_id
+                                            && qc.epoch_id == roster.epoch_id
+                                            && qc.slot == req.items[i].lock_entry.slot
+                                            && qc.entry_hash == expected_hashes[i]
+                                            && qc.verify_with_lock_pubkeys(&lock_pubs).is_ok()
+                                        {
+                                            sibling_qcs_to_heal.push(qc.clone());
                                             finalized_qcs[i] = Some(qc);
                                         }
                                     }
                                     BatchLockOutcome::Receipt(rec) => {
-                                        if let Some(pk) = lock_pubs.get(usize::from(rec.operator_idx)) {
-                                            if rec.verify(pk).is_ok() {
-                                                // Also check if this operator equivocated with a previously collected receipt
-                                                receipts_per_item[i].push(rec);
+                                        if rec.network_id == roster.network_id
+                                            && rec.epoch_id == roster.epoch_id
+                                            && rec.slot == req.items[i].lock_entry.slot
+                                            && rec.entry_hash == expected_hashes[i]
+                                        {
+                                            if let Some(pk) =
+                                                lock_pubs.get(usize::from(rec.operator_idx))
+                                            {
+                                                let revoked =
+                                                    meta.hot_key_revocations.iter().any(|r| {
+                                                        r.epoch_id == roster.epoch_id
+                                                            && r.old_lock_pub == *pk
+                                                    });
+                                                if !revoked && rec.verify(pk).is_ok() {
+                                                    receipts_per_item[i].push(rec);
+                                                }
                                             }
                                         }
                                     }
@@ -365,11 +379,12 @@ impl RelayCoordinator {
                         }
                     }
                 }
-                Err(e) => {
-                    // Propagate explicit 409 conflict immediately if discovered on any sibling!
-                    if matches!(e, NodeError::SlotConflict { .. }) {
-                        return Err(e);
+                Err(e @ NodeError::SlotConflict { .. }) => {
+                    if fallback_conflict.is_none() {
+                        fallback_conflict = Some(e);
                     }
+                }
+                Err(e) => {
                     last_peer_err = Some(e);
                 }
             }
@@ -382,19 +397,22 @@ impl RelayCoordinator {
                 final_results.push(BatchLockOutcome::CommitQc(qc));
                 continue;
             }
-            // Deduplicate receipts by operator_idx and check for conflicting entry_hash
-            let expected_hash = req.items[i]
-                .lock_entry
-                .entry_hash()
-                .map_err(|e| NodeError::InvalidWireFormat(e.to_string()))?;
+            let expected_hash = expected_hashes[i];
             let mut by_op: HashMap<u16, HmnnShardReceipt> = HashMap::new();
             for rec in &receipts_per_item[i] {
-                if rec.slot != req.items[i].lock_entry.slot || rec.entry_hash != expected_hash {
+                if rec.network_id != roster.network_id
+                    || rec.epoch_id != roster.epoch_id
+                    || rec.slot != req.items[i].lock_entry.slot
+                    || rec.entry_hash != expected_hash
+                {
                     continue;
                 }
                 by_op.entry(rec.operator_idx).or_insert_with(|| rec.clone());
             }
             if by_op.len() < req_q {
+                if let Some(conflict) = fallback_conflict {
+                    return Err(conflict);
+                }
                 return Err(last_peer_err.unwrap_or_else(|| {
                     NodeError::Internal(format!(
                         "quorum not reached for item {i}: {} < {req_q}",
@@ -406,6 +424,10 @@ impl RelayCoordinator {
             let qc = CommitQc::from_receipts(&lock_pubs, &valid_recs)?;
             newly_finalized.push((i, qc.clone()));
             final_results.push(BatchLockOutcome::CommitQc(qc));
+        }
+
+        if !sibling_qcs_to_heal.is_empty() {
+            let _ = self.engine.apply_commit_qcs(&sibling_qcs_to_heal);
         }
 
         if !newly_finalized.is_empty() {
@@ -472,10 +494,15 @@ impl RelayCoordinator {
                         echoed_stamps.push(obs.stamp.clone());
                     }
                 }
-                let _ = self.engine.handle_peer_pulse(&resp_pulse);
+                let _ = self
+                    .engine
+                    .handle_authenticated_peer_pulse(op.lock_pub, &resp_pulse);
             }
         }
-        if self.engine.check_vm_rollback_against_peers(&echoed_stamps)? {
+        if self
+            .engine
+            .check_vm_rollback_against_peers(&echoed_stamps)?
+        {
             return Ok(false); // Self-Freeze latched!
         }
 

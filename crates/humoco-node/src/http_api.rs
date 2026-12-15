@@ -11,8 +11,7 @@ use axum::{
     Json, Router,
 };
 use humoco_proto::hmnn::{
-    DirectoryResponse, GovernanceProposal, LockBatchRequest, PeerPulsePayload,
-    MAX_DIRECTORY_BYTES,
+    DirectoryResponse, GovernanceProposal, LockBatchRequest, PeerPulsePayload, MAX_DIRECTORY_BYTES,
 };
 use serde::Deserialize;
 use std::sync::Arc;
@@ -124,6 +123,7 @@ fn verify_peer_headers(
     method: &str,
     path_and_query: &str,
     raw_body: &[u8],
+    allow_candidate: bool,
 ) -> Result<[u8; 32], NodeError> {
     let get_h = |name: &str| -> Result<&str, NodeError> {
         headers
@@ -143,6 +143,7 @@ fn verify_peer_headers(
         method,
         path_and_query,
         raw_body,
+        allow_candidate,
     )
 }
 
@@ -187,7 +188,13 @@ async fn get_anchor_locks(
     };
     let anchor_id = match humoco_proto::decode_hex_fixed::<32>(&anchor_hex) {
         Ok(a) => a,
-        Err(e) => return error_response(NodeError::InvalidWireFormat(e.to_string()), epoch_id, &network_id),
+        Err(e) => {
+            return error_response(
+                NodeError::InvalidWireFormat(e.to_string()),
+                epoch_id,
+                &network_id,
+            )
+        }
     };
     match state
         .coordinator
@@ -255,7 +262,7 @@ async fn post_peer_lock(
     body: Bytes,
 ) -> Response {
     let (epoch_id, network_id) = meta_ids(&state);
-    if let Err(e) = verify_peer_headers(&state, &headers, "POST", "/v1/lock", &body) {
+    if let Err(e) = verify_peer_headers(&state, &headers, "POST", "/v1/lock", &body, false) {
         return error_response(e, epoch_id, &network_id);
     }
     let req = match LockBatchRequest::from_bytes(&body) {
@@ -302,14 +309,13 @@ async fn get_sync_delta(
         .path_and_query()
         .map(|p| p.as_str())
         .unwrap_or("/v1/sync/delta");
-    if let Err(e) = verify_peer_headers(&state, &headers, "GET", pq, &[]) {
+    if let Err(e) = verify_peer_headers(&state, &headers, "GET", pq, &[], true) {
         return error_response(e, epoch_id, &network_id);
     }
-    match state
-        .coordinator
-        .engine
-        .query_delta_page(q.since_seq.unwrap_or(0), usize::from(q.limit.unwrap_or(500)))
-    {
+    match state.coordinator.engine.query_delta_page(
+        q.since_seq.unwrap_or(0),
+        usize::from(q.limit.unwrap_or(500)),
+    ) {
         Ok(page) => match page.to_bytes() {
             Ok(bytes) => binary_ok(bytes, page.epoch_id, &network_id),
             Err(e) => error_response(e.into(), epoch_id, &network_id),
@@ -349,13 +355,19 @@ async fn get_snapshot_epoch(
         .path_and_query()
         .map(|p| p.as_str())
         .unwrap_or("/v1/snapshot");
-    if let Err(e) = verify_peer_headers(&state, &headers, "GET", pq, &[]) {
+    if let Err(e) = verify_peer_headers(&state, &headers, "GET", pq, &[], true) {
         return error_response(e, epoch_id, &network_id);
     }
     let bucket_filter = match q.bucket {
         Some(ref b_hex) => match humoco_proto::decode_hex_fixed::<1>(b_hex) {
             Ok(b) => Some(b[0]),
-            Err(e) => return error_response(NodeError::InvalidWireFormat(e.to_string()), epoch_id, &network_id),
+            Err(e) => {
+                return error_response(
+                    NodeError::InvalidWireFormat(e.to_string()),
+                    epoch_id,
+                    &network_id,
+                )
+            }
         },
         None => None,
     };
@@ -378,9 +390,11 @@ async fn post_peer_pulse(
     body: Bytes,
 ) -> Response {
     let (epoch_id, network_id) = meta_ids(&state);
-    if let Err(e) = verify_peer_headers(&state, &headers, "POST", "/v1/peer/pulse", &body) {
-        return error_response(e, epoch_id, &network_id);
-    }
+    let auth_peer_pub =
+        match verify_peer_headers(&state, &headers, "POST", "/v1/peer/pulse", &body, false) {
+            Ok(p) => p,
+            Err(e) => return error_response(e, epoch_id, &network_id),
+        };
     let pulse: PeerPulsePayload = match serde_json::from_slice(&body) {
         Ok(p) => p,
         Err(e) => {
@@ -391,7 +405,11 @@ async fn post_peer_pulse(
             )
         }
     };
-    match state.coordinator.engine.handle_peer_pulse(&pulse) {
+    match state
+        .coordinator
+        .engine
+        .handle_authenticated_peer_pulse(auth_peer_pub, &pulse)
+    {
         Ok(resp) => json_ok(&resp, resp.epoch_id, &network_id),
         Err(e) => error_response(e, epoch_id, &network_id),
     }

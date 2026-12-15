@@ -1664,3 +1664,195 @@ fn sec_m6_issuer_session_cap_and_relocation_monotonicity() {
     assert_eq!(stored_rels[0].issued_at, now + 101);
     assert_eq!(stored_rels[0].new_base_url, "https://new2.cell-a.example");
 }
+
+async fn finalize_genesis_anchor(
+    cell: &TestCell,
+    ct: &InProcessClientTransport,
+    retain_q: u16,
+    seed: u8,
+    now: u64,
+) -> (HmnnAnchorParams, LockEntry, SigningKey) {
+    let (params, root, recv_sk) = make_root(cell.network_id, retain_q, seed, false);
+    let mut req = LockBatchRequest {
+        version: 1,
+        items: vec![LockBatchItem {
+            anchor_params: params.clone(),
+            lock_entry: root.clone(),
+            initial_allowance: 127,
+            qc_hint: None,
+        }],
+        stamp_attachment: None,
+    };
+    let br = req.bundle_root().unwrap();
+    req.stamp_attachment = Some(
+        fetch_blind_stamp_attachment(
+            ct,
+            &cell.home_issuer_url,
+            "alice",
+            &cell.network_id,
+            &br,
+            StampPurpose::Create,
+            128,
+            now,
+        )
+        .await
+        .unwrap(),
+    );
+    let resp = submit_with_relay_failover(ct, &cell.urls[0..2], &req)
+        .await
+        .unwrap();
+    assert!(matches!(resp.results[0], BatchLockOutcome::CommitQc(_)));
+    (params, root, recv_sk)
+}
+
+fn advance_roster(cell: &TestCell, epoch_id: u32, issued_at: u64, max_retention_quarters: u16) {
+    let prev = cell.engines[0]
+        .storage
+        .get_roster(epoch_id - 1)
+        .unwrap()
+        .unwrap();
+    let mut next = prev.clone();
+    next.epoch_id = epoch_id;
+    next.prev_roster_hash = prev.roster_hash().unwrap();
+    next.issued_at = issued_at;
+    next.roster_valid_until = issued_at + ROSTER_MAX_VALIDITY_SECS;
+    next.max_retention_quarters = max_retention_quarters;
+    let d = next.roster_hash().unwrap();
+    let gpairs: Vec<(usize, [u8; 64])> = (0..5)
+        .map(|i| (i, cell.gov_sks[i].sign(&d).to_bytes()))
+        .collect();
+    next.gov_quorum_sigs = QuorumSigBundle::from_indexed_sigs(7, gpairs).unwrap();
+    for eng in &cell.engines {
+        eng.storage.store_roster(&next).unwrap();
+    }
+}
+
+#[tokio::test]
+async fn sec_retention_a1_child_spend_honors_purge_grace() {
+    let now = ymd_first_utc_secs(2026, 12).unwrap() + 10 * 86_400;
+    let cell = TestCell::new(now);
+    let ct = cell.client_transport();
+    let q_2026_q4 = encode_quarter(2026, 4).unwrap();
+
+    let (params, root, recv_sk) = finalize_genesis_anchor(&cell, &ct, q_2026_q4, 101, now).await;
+
+    // Advance clock past 2026-Q4 end into the 30-day post-quarter purge grace window
+    // and keep the cell roster heartbeat current so RosterStalled does not trigger.
+    let purge_after = humoco_proto::bucket_purge_after_secs(q_2026_q4).unwrap();
+    cell.clock.set_secs(purge_after - 10);
+    advance_roster(&cell, 1, purge_after - 10, 44);
+
+    // New genesis on already-expired quarter is rejected.
+    let (params_new, root_new, _) = make_root(cell.network_id, q_2026_q4, 121, false);
+    let req_new = LockBatchRequest {
+        version: 1,
+        items: vec![LockBatchItem {
+            anchor_params: params_new,
+            lock_entry: root_new,
+            initial_allowance: 127,
+            qc_hint: None,
+        }],
+        stamp_attachment: None,
+    };
+    let err_exp = cell.engines[0]
+        .process_lock_batch(&req_new, false)
+        .unwrap_err();
+    assert!(
+        matches!(&err_exp, NodeError::InvalidWireFormat(msg) if msg.contains("already expired")),
+        "unexpected error for expired genesis: {err_exp:?}"
+    );
+
+    // Existing depth == 1 child MUST succeed during the 30-day post-quarter purge grace window.
+    let (child1, recv_child) = make_child(&params, root.slot, 0, 1, &recv_sk, 125, false);
+    let req_child1 = LockBatchRequest {
+        version: 1,
+        items: vec![LockBatchItem {
+            anchor_params: params.clone(),
+            lock_entry: child1.clone(),
+            initial_allowance: 0,
+            qc_hint: None,
+        }],
+        stamp_attachment: None,
+    };
+    let resp_child1 = submit_with_relay_failover(&ct, &cell.urls[0..2], &req_child1)
+        .await
+        .unwrap();
+    assert!(matches!(
+        resp_child1.results[0],
+        BatchLockOutcome::CommitQc(_)
+    ));
+
+    // Exact purge boundary removes even depth >= 1 grace.
+    cell.clock.set_secs(purge_after);
+    let (child2, _) = make_child(&params, child1.slot, 0, 2, &recv_child, 130, false);
+    let req_after_purge = LockBatchRequest {
+        version: 1,
+        items: vec![LockBatchItem {
+            anchor_params: params,
+            lock_entry: child2,
+            initial_allowance: 0,
+            qc_hint: None,
+        }],
+        stamp_attachment: None,
+    };
+    let err_purged = cell.engines[0]
+        .process_lock_batch(&req_after_purge, false)
+        .unwrap_err();
+    assert!(
+        matches!(&err_purged, NodeError::InvalidWireFormat(msg) if msg.contains("already expired")),
+        "unexpected error at exact purge boundary: {err_purged:?}"
+    );
+}
+
+#[tokio::test]
+async fn sec_retention_a1_child_spend_survives_lowered_cell_cap() {
+    let now = ymd_first_utc_secs(2026, 12).unwrap() + 10 * 86_400;
+    let cell = TestCell::new(now);
+    let ct = cell.client_transport();
+    let q_2029_q4 = encode_quarter(2029, 4).unwrap();
+
+    let (params, root, recv_sk) = finalize_genesis_anchor(&cell, &ct, q_2029_q4, 106, now).await;
+
+    // Lower active roster retention cap from 44 to 8 quarters (policy reduction).
+    advance_roster(&cell, 1, now + 5, 8);
+
+    // New genesis exceeding lowered cap fails closed.
+    let (params_new, root_new, _) = make_root(cell.network_id, q_2029_q4, 111, false);
+    let req_new = LockBatchRequest {
+        version: 1,
+        items: vec![LockBatchItem {
+            anchor_params: params_new,
+            lock_entry: root_new,
+            initial_allowance: 127,
+            qc_hint: None,
+        }],
+        stamp_attachment: None,
+    };
+    let err_cap = cell.engines[0]
+        .process_lock_batch(&req_new, false)
+        .unwrap_err();
+    assert!(
+        matches!(&err_cap, NodeError::InvalidWireFormat(msg) if msg.contains("exceeds retention horizon")),
+        "unexpected error for new genesis above lowered cap: {err_cap:?}"
+    );
+
+    // Existing depth == 1 child on previously admitted long anchor MUST still succeed.
+    let (child1, _) = make_child(&params, root.slot, 0, 1, &recv_sk, 115, false);
+    let req_child1 = LockBatchRequest {
+        version: 1,
+        items: vec![LockBatchItem {
+            anchor_params: params,
+            lock_entry: child1,
+            initial_allowance: 0,
+            qc_hint: None,
+        }],
+        stamp_attachment: None,
+    };
+    let resp_child1 = submit_with_relay_failover(&ct, &cell.urls[0..2], &req_child1)
+        .await
+        .unwrap();
+    assert!(matches!(
+        resp_child1.results[0],
+        BatchLockOutcome::CommitQc(_)
+    ));
+}

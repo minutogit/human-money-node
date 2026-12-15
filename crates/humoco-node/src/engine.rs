@@ -297,7 +297,12 @@ impl NodeEngine {
                 }
             }
             item.anchor_params
-                .validate_retention(now_secs, None, active_roster.max_retention_quarters)
+                .validate_retention(
+                    now_secs,
+                    None,
+                    active_roster.max_retention_quarters,
+                    item.lock_entry.depth == 0,
+                )
                 .map_err(|e| NodeError::InvalidWireFormat(e.to_string()))?;
         }
 

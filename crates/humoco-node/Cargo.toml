@@ -1,0 +1,34 @@
+[package]
+name = "humoco-node"
+version = "2.0.0-alpha.1"
+edition = "2021"
+license = "MIT OR Apache-2.0"
+description = "HMNN v2+ HTTP/2 blind notary cell server, blind home stamp issuer, and 7-node deterministic simulator"
+
+[dependencies]
+hmnn-wire = { path = "../hmnn-wire" }
+humoco-proto = { path = "../../../humoco-proto" }
+axum = "0.7"
+tokio = { version = "1", features = ["full"] }
+redb = "2.1"
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json", "http2"] }
+tower = "0.5"
+tower-http = { version = "0.6", features = ["limit", "trace"] }
+bytes = "1"
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+ed25519-dalek = { version = "2.1", features = ["rand_core"] }
+curve25519-dalek = { version = "4.1", default-features = false, features = ["alloc", "digest", "rand_core", "zeroize"] }
+hex = "0.4"
+rand = "0.8"
+thiserror = "1.0"
+parking_lot = "0.12"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+clap = { version = "4", features = ["derive"] }
+
+[dev-dependencies]
+tempfile = "3"
+http-body-util = "0.1"
+proptest = "1"

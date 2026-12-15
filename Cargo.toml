@@ -1,0 +1,20 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/hmnn-wire",
+    "crates/humoco-node",
+]
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+strip = true
+
+[profile.mutants]
+inherits = "test"
+debug = 0
+opt-level = 0
+
+[profile.mutants.package."*"]
+opt-level = 2

@@ -1,12 +1,18 @@
 ---
 project: human-money-node
-version: "2.0.0-blueprint"
-phase: "frozen"
-health: "frozen"
-last_updated: "2026-12-14"
+version: "2.0.0-alpha.1"
+phase: "phase-2-implementation"
+health: "active"
+last_updated: "2026-12-15"
 blocks: []
 blocked_by: []
 priority_tasks:
+  - id: "NODE-005"
+    title: "Implement HMNN v2+ Cells & Federation Core, Blind Stamps & 7-Node DST"
+    status: "in_progress"
+    priority: "high"
+    depends_on: ["NODE-004"]
+    description: "Unfroze Phase-2 implementation (`NODE-004` freeze explicitly lifted 2026-12-15): building `#![forbid(unsafe_code)]` pure-Rust `hmnn-wire` and `humoco-node` (`redb`, HTTP/2 axum, `branch_allowance`, ROS-safe Ristretto255 blind `cell_stamp`, 3 GCRA leaky buckets, 3-step `EpochFrozenSnapshot`, and 7-node DST) onto `humoco-proto` 701B `LockEntry`."
   - id: "NODE-004"
     title: "Freeze v1 Prototype & Reset Branch for HMNN v2+ Phase-2 Foundation"
     status: "completed"
@@ -24,6 +30,6 @@ priority_tasks:
 # Human Money Node — Status
 
 ## Current Focus
-- **❄️ FROZEN FOR LAUNCH (`NODE-004`) — Clean Phase-2 Foundation (`2.0.0-blueprint`):** Online Layer-2 double-spend protection launches via static `humoco-sync` Sync-Locks (Phase 1) and federated `ADR-08`/`ADR-10` regional hubs (Phase 1.5).
-- **Canonical Blueprint:** [`docs/HMNN_V2_BLUEPRINT.md`](docs/HMNN_V2_BLUEPRINT.md) (Cells & Federation model, aligned with HuMoCo Meta-Repo `docs/adrs/001-layer2-anchor-extensibility-hmnn.md`): unsharded `S = 1`, pure client-driven HTTPS (zero P2P QUIC gossip), `key_suite: u8` (`1 = Ed25519` + post-quantum reserve), and canonical `701B LockEntry` wire adoption via `humoco-proto`.
+- **Phase-2 Implementation Active (`2.0.0-alpha.1`, `NODE-005`):** Implementing the HMNN v2+ Cells & Federation protocol (`docs/SPEC.md`, `docs/HMNN_V2_BLUEPRINT.md`) including `branch_allowance` 50/50 inheritance, ROS-safe blind `cell_stamp` + `141B DelegationCert`, 3 GCRA leaky buckets (`0` PoW), 10 blind HTTP/2 notary routes + `POST /v1/stamp/issue`, `redb` kernel, 3-step `EpochFrozenSnapshot`, and 7-node DST.
+- **Canonical Specifications:** [`docs/SPEC.md`](docs/SPEC.md) · [`docs/HMNN_V2_BLUEPRINT.md`](docs/HMNN_V2_BLUEPRINT.md) · [`docs/adrs/001-layer2-anchor-extensibility-hmnn.md`](../docs/adrs/001-layer2-anchor-extensibility-hmnn.md)
 - **v1 Reference Archive:** Preserved strictly in Git branch `v1-archive`.

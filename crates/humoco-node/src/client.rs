@@ -291,6 +291,64 @@ pub fn plan_bundle_stamp_requirement(
     }
 }
 
+/// Prioritizes candidate HMNN spend inputs with remaining `branch_allowance > 0` ahead of
+/// exhausted inputs (`0`) while preserving relative tie order (`B9` Option 1).
+pub fn prioritize_hmnn_inputs_by_allowance<T>(
+    inputs: &mut [T],
+    avail_allowance: impl Fn(&T) -> u8,
+) {
+    inputs.sort_by(|a, b| {
+        let aa = avail_allowance(a);
+        let ab = avail_allowance(b);
+        (ab > 0).cmp(&(aa > 0)).then_with(|| ab.cmp(&aa))
+    });
+}
+
+/// Plans stamp needs for `req` and acquires a blind `StampAttachment` only when required.
+///
+/// - Returns `Ok(None)` when every item has `depth >= 1` covered by `branch_allowance > 0`
+///   even if `issuer` is `None` (no account needed).
+/// - Returns `Err(NodeError::PostageAccountRequired)` when `branch_allowance == 0` requires
+///   a `POSTAGE` stamp and no issuing cell account (`issuer == None`) is configured.
+pub async fn plan_or_fetch_batch_stamp(
+    transport: &dyn ClientTransport,
+    issuer: Option<(&str, &str)>,
+    req: &LockBatchRequest,
+    parent_avail_allowances: &[u8],
+    target_cell_id: &[u8; 32],
+    now_utc_secs: u64,
+) -> Result<Option<StampAttachment>, NodeError> {
+    let Some((purpose, weight_class)) =
+        plan_bundle_stamp_requirement(req, parent_avail_allowances, now_utc_secs)?
+    else {
+        return Ok(None);
+    };
+
+    let Some((issuer_url, auth_token)) = issuer else {
+        return Err(match purpose {
+            StampPurpose::Postage => NodeError::PostageAccountRequired {
+                target_cell_id: *target_cell_id,
+                required_weight: weight_class,
+            },
+            StampPurpose::Create => NodeError::StampRequired,
+        });
+    };
+
+    let bundle_root = req.bundle_root()?;
+    let attachment = fetch_blind_stamp_attachment(
+        transport,
+        issuer_url,
+        auth_token,
+        target_cell_id,
+        &bundle_root,
+        purpose,
+        weight_class,
+        now_utc_secs,
+    )
+    .await?;
+    Ok(Some(attachment))
+}
+
 /// Acquires a single reusable `StampAttachment` from a home issuing server (`POST /v1/stamp/challenge` + `/issue`).
 #[allow(clippy::too_many_arguments)]
 pub async fn fetch_blind_stamp_attachment(
@@ -456,4 +514,138 @@ pub fn verify_tip_only_zero_rtt(
         return OfflineZeroRttVerdict::Yellow;
     }
     OfflineZeroRttVerdict::Green
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use humoco_proto::hmnn::{ymd_first_utc_secs, HmnnAnchorParams, LockBatchItem};
+    use humoco_proto::{encode_quarter, LockEntry, HOP_ENCRYPTED_PAYLOAD_LEN};
+
+    struct PanicTransport;
+
+    impl ClientTransport for PanicTransport {
+        fn post_lock_quorum<'a>(
+            &'a self,
+            _relay_url: &'a str,
+            _raw_req: Vec<u8>,
+        ) -> BoxFuture<'a, Result<Vec<u8>, NodeError>> {
+            Box::pin(async { unreachable!("transport must not be called") })
+        }
+
+        fn post_stamp_challenge<'a>(
+            &'a self,
+            _issuer_url: &'a str,
+            _req: &'a StampChallengeRequest,
+        ) -> BoxFuture<'a, Result<StampChallengeResponse, NodeError>> {
+            Box::pin(async { unreachable!("transport must not be called") })
+        }
+
+        fn post_stamp_issue<'a>(
+            &'a self,
+            _issuer_url: &'a str,
+            _req: &'a StampIssueRequest,
+        ) -> BoxFuture<'a, Result<StampIssueResponse, NodeError>> {
+            Box::pin(async { unreachable!("transport must not be called") })
+        }
+
+        fn get_roster_chain<'a>(
+            &'a self,
+            _node_url: &'a str,
+            _from_epoch: u32,
+        ) -> BoxFuture<'a, Result<RosterChainResponse, NodeError>> {
+            Box::pin(async { unreachable!("transport must not be called") })
+        }
+    }
+
+    fn dummy_item(network_id: [u8; 32], retain_q: u16, depth: u32) -> LockBatchItem {
+        LockBatchItem {
+            anchor_params: HmnnAnchorParams {
+                network_id,
+                creator_root_pub: [1u8; 32],
+                retain_until_quarter: retain_q,
+            },
+            lock_entry: LockEntry {
+                slot: [2u8; 32],
+                parent_slot: if depth == 0 { [0u8; 32] } else { [3u8; 32] },
+                output_branch: 0,
+                depth,
+                child_lock: [4u8; 32],
+                sender_pubkey: [5u8; 32],
+                receiver_pubkey_hash: [6u8; 32],
+                change_pubkey_hash: None,
+                causal_sig: [7u8; 64],
+                root_mig_sig: if depth == 0 { Some([8u8; 64]) } else { None },
+                encrypted_payload: [9u8; HOP_ENCRYPTED_PAYLOAD_LEN],
+                pow_nonce: 0,
+            },
+            initial_allowance: if depth == 0 { 127 } else { 0 },
+            qc_hint: None,
+        }
+    }
+
+    #[test]
+    fn b9_prioritize_hmnn_inputs_preserves_allowance_and_tie_order() {
+        let mut items = vec![
+            ("zero_first", 0u8),
+            ("low_allow", 2),
+            ("high_a", 12),
+            ("zero_second", 0),
+            ("high_b", 12),
+        ];
+        prioritize_hmnn_inputs_by_allowance(&mut items, |x| x.1);
+        let ids: Vec<&str> = items.iter().map(|x| x.0).collect();
+        assert_eq!(
+            ids,
+            vec!["high_a", "high_b", "low_allow", "zero_first", "zero_second"]
+        );
+    }
+
+    #[tokio::test]
+    async fn b9_plan_or_fetch_batch_stamp_handles_allowance_vs_missing_postage_account() {
+        let tr = PanicTransport;
+        let cell_id = [0xAAu8; 32];
+        let now = ymd_first_utc_secs(2026, 12).unwrap() + 86_400;
+        let retain_q = encode_quarter(2027, 4).unwrap();
+
+        let spend_req = LockBatchRequest {
+            version: 1,
+            items: vec![dummy_item(cell_id, retain_q, 1)],
+            stamp_attachment: None,
+        };
+
+        // 1. Covered by branch_allowance > 0 -> Ok(None) with zero issuer calls even when issuer is None
+        let free = plan_or_fetch_batch_stamp(&tr, None, &spend_req, &[1], &cell_id, now)
+            .await
+            .unwrap();
+        assert!(free.is_none());
+
+        // 2. Exhausted allowance (0) without issuer -> explicit NodeError::PostageAccountRequired
+        let err = plan_or_fetch_batch_stamp(&tr, None, &spend_req, &[0], &cell_id, now)
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(
+                err,
+                NodeError::PostageAccountRequired {
+                    target_cell_id,
+                    required_weight: 4
+                } if target_cell_id == cell_id
+            ),
+            "expected PostageAccountRequired, got {err:?}"
+        );
+        assert!(err.to_string().contains("POSTAGE stamps"));
+        assert_eq!(err.to_http_parts().1.error, "postage_account_required");
+
+        // 3. depth == 0 without issuer -> NodeError::StampRequired
+        let create_req = LockBatchRequest {
+            version: 1,
+            items: vec![dummy_item(cell_id, retain_q, 0)],
+            stamp_attachment: None,
+        };
+        let create_err = plan_or_fetch_batch_stamp(&tr, None, &create_req, &[0], &cell_id, now)
+            .await
+            .unwrap_err();
+        assert!(matches!(create_err, NodeError::StampRequired));
+    }
 }

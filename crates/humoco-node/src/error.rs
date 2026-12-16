@@ -39,6 +39,18 @@ pub enum NodeError {
     #[error("blind cell_stamp attachment required")]
     StampRequired,
 
+    /// `422 Unprocessable` (`postage_account_required`) — `branch_allowance == 0` without home/allied issuer access
+    #[error(
+        "voucher free transfer allowance exhausted; a federated cell account with POSTAGE stamps (weight {required_weight}) is required for cell {}",
+        hex::encode(target_cell_id)
+    )]
+    PostageAccountRequired {
+        /// Target cell network ID where POSTAGE stamps are required.
+        target_cell_id: [u8; 32],
+        /// Minimum POSTAGE weight class needed for this batch.
+        required_weight: u16,
+    },
+
     /// `422 Unprocessable` (`invalid_stamp`)
     #[error("invalid cell_stamp: {0}")]
     InvalidStamp(String),
@@ -157,6 +169,22 @@ impl NodeError {
                 HmnnErrorBody {
                     error: "stamp_required".to_string(),
                     message: "valid StampAttachment required".to_string(),
+                    retry_after: None,
+                    min_entry_hex: None,
+                    max_entry_hex: None,
+                },
+            ),
+            Self::PostageAccountRequired {
+                target_cell_id,
+                required_weight,
+            } => (
+                422,
+                HmnnErrorBody {
+                    error: "postage_account_required".to_string(),
+                    message: format!(
+                        "voucher free transfer allowance exhausted; a federated cell account with POSTAGE stamps (weight {required_weight}) is required for cell {}",
+                        hex::encode(target_cell_id)
+                    ),
                     retry_after: None,
                     min_entry_hex: None,
                     max_entry_hex: None,

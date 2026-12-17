@@ -1,6 +1,6 @@
 # Human Money Node (`humoco-node`, HMNN v2+)
 
-**Version:** `2.0.0-alpha.1` · **Phase:** Active Phase-2 Implementation (`NODE-005`) · **Safety:** `#![forbid(unsafe_code)]` · **License:** `MIT OR Apache-2.0`
+**Version:** `2.0.0-alpha.1` · **Phase:** Active Phase-2 Implementation (`NODE-005`) · **Safety:** `#![forbid(unsafe_code)]` · **License:** Apache-2.0
 
 **Human Money Node** implements the **Notary Network (*Notar-Netz*)** — cooperative **notary cells with trust-based alliances** for worldwide, stranger-to-stranger double-spend protection in the **Human Money (HuMoCo)** ecosystem. It uses **zero blockchain, zero global consensus, zero Proof-of-Work, and `0 €` protocol clearing**, while remaining 100% blind to voucher contents.
 
@@ -71,4 +71,4 @@ cargo test
 
 ## License
 
-Dual-licensed under **MIT OR Apache-2.0** (see `crates/humoco-node/Cargo.toml` and `LICENSE`).
+Licensed under the **Apache License 2.0** — see [`LICENSE`](LICENSE) for details.

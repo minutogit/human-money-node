@@ -1,52 +1,74 @@
-# Human Money Node (`HMNN v2+`) — Cells & Federation Blueprint
+# Human Money Node (`humoco-node`, HMNN v2+)
 
-> **❄️ Project Status: Planning & Frozen Pending Phase-2 Reactivation (`NODE-004` / Meta-Repo `ADR-001`)**  
-> No HMNN v2 runtime code is implemented yet. Layer-2 double-spend protection launches via static pubkey-pinned `humoco-sync` Sync-Locks (**Phase 1**) and federated regional hubs (**Phase 1.5**).
+**Version:** `2.0.0-alpha.1` · **Phase:** Active Phase-2 Implementation (`NODE-005`) · **Safety:** `#![forbid(unsafe_code)]` · **License:** `MIT OR Apache-2.0`
 
-This `dev` branch hosts the standalone specification and clean Phase-2 foundation for the future **HMNN v2+ Cells & Federation Architecture** (`2.0.0-blueprint`).
+**Human Money Node** implements the **Notary Network (*Notar-Netz*)** — cooperative **notary cells with trust-based alliances** for worldwide, stranger-to-stranger double-spend protection in the **Human Money (HuMoCo)** ecosystem. It uses **zero blockchain, zero global consensus, zero Proof-of-Work, and `0 €` protocol clearing**, while remaining 100% blind to voucher contents.
 
----
-
-## 3-Stage Evolution Roadmap
-
-1. **Phase 1 (Launch `v1.0` — Live):** Static, pubkey-pinned `humoco-sync` Sync-Locks (**strictly `N = 1`** cooperative protection server per voucher, PHP >= 8.1 shared hosting + Rust daemon; zero committees/quorums/rotation).
-2. **Phase 1.5 (Zero-Daemon Intermediate Step):** Mutual `ADR-08`/`ADR-10` hub endorsements between regional `humoco-sync` servers and `0-RTT` offline-POS Green via buyer-carried receipts (`32B` `recipient_nonce` in offline POS QR).
-3. **Phase 2 (`HMNN v2+` Cells & Federation — This Repository):** Activated once real-world demand for borderless stranger-to-stranger checkout and an independent Rust operator base (`>= 10–25` operators per cell) exist. Simple Mode uses a seamless international default cell (*"Global-1"*), backed by open parallel cells and federations. Strictly **no Rank-1/Rank-2 cross-backend fallback** between Sync-Locks and a cell; Layer 1 + SST V5 remains ultimate truth above both.
+> **Why Cooperate? (Permanent Coexistence with `humoco-sync`):**  
+> Free `0 €` voucher creation and transfers always work on Offline Layer 1 (`human-money-core`) and Launch v1.0 [`humoco-sync`](https://github.com/Human-Money-Project/humoco-sync) (`N = 1` Online-Postfach). Groups, associations, or service providers who want stronger worldwide stranger-protection can form shared notary cells (**Typ A** non-profit, **Typ B** commercial, **Typ C** private friend) and link into multiple independent trust-based alliances — permanently coexisting with `humoco-sync` on equal footing, strictly separated per voucher.
 
 ---
 
-## Architecture Overview: The 5 Building Blocks
+## Core Architecture (`crates/humoco-node`)
 
-* **A. Cell & Governance (`Roster_E`, Unified `2/3` BFT):**
-  * Decentralized 32-byte `Cell-ID` (`network_id`, hash of genesis charter); unified `2/3` BFT rule from `N = 1` (`N >= 4` / `3/4` start minimum, `N >= 7` / `5/7` production & stranger-Green minimum, healthy target `10–25` operators, hard ceiling `<= 64`).
-  * Bounded churn `max(1, min(4, floor((K - 1) / 3)))` with separate add/remove caps and public objection cooldown (bypassed for `EquivocationProof` or voluntary exits).
-  * Strict separation of hot `lock_sk` and cold `gov_sk`: automatic hot-key `RosterHeartbeat` bounded by `roster_valid_until <= 180d`, instant cold-signed `HotKeyRevocation` (0 cooldown), `SwapGovKey`, `cell_mode` (`Active | Draining`), cold-signed `HUMOCO-LOCK-DELEGATE-V1` relocation mirrored by all `N` peers, and 3-wave staggered rollouts.
-* **B. Data Plane & Operations (`S = 1`, Pure HTTPS):**
-  * **Zero P2P QUIC mesh or gossip (0 changes in `humoco-sync`):** 100% HTTPS-only with a thin **1-node cell entry relay** (`POST /v1/lock/quorum` on top of `POST /v1/lock`: validates & stores locally first, serves cached `CommitQc` with 0 peer calls, single-flight fans out to `N - 1` `Roster_E` peers; mobile app hedges to a 2nd random node after ~400 ms, uses a distinct random entry node per voucher, and queries `2–3` random nodes in the background for revocations/rosters/directory).
-  * `target_seq` per-peer-cursor HTTPS catch-up on intact restarts; external VM-rollback stamp (`(epoch_id, write_seq, signing_state_hash)`) verified against `>= Q - 1` peers on every restart (`Self-Freeze` on rollback); monthly/on-demand hot `SnapshotEpoch`; standalone `HmnnEquivocationProof` safety; `Tip-Only 0-RTT` offline checkout; `CSPRNG` parallel-cell selection beyond `~10–30 TB` / `300–1,000` sustained TPS; read-only `GET /v1/status` + ~50-LoC push alerts.
-* **C. Access & Anti-Spam (`AccessPass` + Path-Split Counter):**
-  * Client-key-bound `AccessPass` (`Friends` / `VIP`, `expires_at <= 30–90d`, mandatory `vip_quota_per_month`) supporting both subscription passes (`quota = 100..1,000`) and privacy batches (`quota = 1`) without ticket theft in transit.
-  * Max. 1 `depth == 0` per `anchor_id`, hourly `Free` budget, `<= 18–20`-bit checkout PoW cap (`22–24` bits `depth == 0` only), integer Byte-Years + inclusive budget (`32–64` hops + `3` splits), and a per-path split counter (`6–8` splits/path + `16,384` emergency cap) reusing plaintext `hasChange` in the `701B LockEntry`.
-* **D. Organic Trust & Federation (`FederationDirectory` + `2/3` Endorsements):**
-  * Decentralized `< 10 KB` `2/3`-signed `FederationDirectory` (`GET /v1/directory`), served by every cell node (fetched from `2–3` random nodes in the background) and transferable via QR.
-  * Vouchers always anchor strictly to their lock cell (never a federation). Cold-signed `2/3` endorsements (`target_min_epoch_id`, `target_min_n`, strictly decreasing `max_depth`, `EquivocationProof` overrides every endorsement; automatic stranger-Green restricted to `N >= 7` BFT cells).
-* **E. Legal-Safe Economics (Outside Blind Core):**
-  * **Model A (Association/Start Cells):** €0 inter-operator money flow; each association pays its own server and receives `1/N` monthly Byte-Year quota.
-  * **Model B (Commercial World Cells):** Single commercial seller + fixed quarterly B2B hosting invoices (plus orderly `Draining` reserves & anti-freeloader checks).
-  * **Model C (Individual Censorship-Resistant Cells):** Direct split wallet access packages (including HuMoCo vouchers).
+Built directly on [`humoco-proto::hmnn`](https://github.com/Human-Money-Project/humoco-proto) and the canonical `701B LockEntry` + B1 `CausalOutputProof` wire format:
+
+* **Pure HTTP/2 Blind Notary Cells (`S = 1` Entry Relay):** No P2P QUIC mesh or gossip. Clients talk over 1-RTT HTTPS (`10` blind HTTP/2 notary routes + `POST /v1/stamp/issue`); a single cell entry node fans out to `Roster_E` peers (`2/3` `CommitQc` quorum) with `redb` persistence and 3-step `EpochFrozenSnapshot` recovery.
+* **`95–99%` Stamp-Free Everyday Transfers (`branch_allowance`):** Vouchers inherit `branch_allowance` via 50/50 split inheritance plus `T(q)` 7-day grace, keeping almost all everyday payments globally stamp-free without per-transaction friction.
+* **Blind `cell_stamp` & `0` PoW (`1–5%` Minting/Postage):** Rare `POSTAGE` (`M == 0`) minting or quota resets use ROS-safe 4-clause Ristretto255 Blind Schnorr `cell_stamp`s + `141B DelegationCert`s, bounded by **3 volatile GCRA leaky buckets**, per-partner daily caps, and alliance reputation (free-riders are handled socially, with zero Proof-of-Work).
+* **Trust-Based Alliances & Post-Quantum Reserve:** Decentralized `< 10 KB` `FederationDirectory` endorsements and `key_suite: u8` reserve for future hybrid PQ upgrades.
 
 ---
 
-## Wire, Crypto & Verification Baseline
+## Crate Layout (`crates/humoco-node/src/`)
 
-* **Crypto & Post-Quantum Reserve:** `key_suite: u8` (`1 = Ed25519` today; future `2 = Hybrid Ed25519 + ML-DSA-44` in-place upgrade reserve on checkpoints, endorsements, and directory, plus `HUMOCO_HMNN_ANCHOR_V2\0` for future vouchers).
-* **Canonical Wire Convergence:** Pure Rust, `#![forbid(unsafe_code)]`, `wasm32`-clean, adopting `humoco-proto`'s canonical `701B LockEntry` + B1 `CausalOutputProof` + `XChaCha20-Poly1305` AEAD additively in `humoco-proto/src/hmnn.rs` (zero byte changes to Layer 1 or Sync-Locks).
-* **5-Layer Verification Stack (Mandatory at Reactivation):** Closed combinatorics & hardware physics → Calibrated TLA+ / exhaustive model checking (`calib_*` counterexamples) → Discrete-event simulation → Game theory & Sybil economics → Deterministic Simulation Testing (DST), `cargo mutants`, and fuzzing from day one.
+```text
+human-money-node/
+├── Cargo.toml                         # Workspace referencing crates/humoco-node
+├── crates/humoco-node/
+│   ├── Cargo.toml                     # humoco-node v2.0.0-alpha.1 (links ../../humoco-proto)
+│   └── src/
+│       ├── lib.rs & main.rs           # Crate root & CLI entry point
+│       ├── http_api.rs                # 10 blind HTTP/2 notary routes + /v1/stamp/issue
+│       ├── relay.rs & client.rs       # S = 1 entry relay fan-out & HTTP/2 client
+│       ├── engine.rs                  # Quorum commit, epoch, roster & snapshot state machine
+│       ├── stamp_issuer.rs            # ROS-safe Ristretto255 Blind Schnorr issuer
+│       ├── gcra.rs                    # 3 volatile GCRA leaky buckets (0 PoW)
+│       ├── storage.rs                 # redb kernel & 256-bucket EpochFrozenSnapshot
+│       ├── clock.rs & error.rs        # Deterministic clock abstraction & typed errors
+│       └── ...                        # Verified by 7-node DST & human_money_core E2E tests
+└── docs/
+    ├── SPEC.md                        # Canonical HMNN v2+ implementation specification
+    └── HMNN_V2_BLUEPRINT.md           # Architectural design blueprint (German)
+```
+
+---
+
+## Getting Started & Verification
+
+`humoco-node` links sibling [`humoco-proto`](https://github.com/Human-Money-Project/humoco-proto) (and [`human-money-core`](https://github.com/Human-Money-Project/human-money-core) for E2E dev-tests) via relative path:
+
+```bash
+git clone https://github.com/Human-Money-Project/humoco-proto.git
+git clone https://github.com/Human-Money-Project/human-money-core.git
+git clone https://github.com/Human-Money-Project/human-money-node.git
+cd human-money-node
+
+cargo fmt --all -- --check
+cargo clippy --all-targets -- -D warnings
+cargo test
+```
 
 ---
 
 ## Documentation & Archive References
 
-* **Canonical Blueprint (German):** [`docs/HMNN_V2_BLUEPRINT.md`](docs/HMNN_V2_BLUEPRINT.md)
-* **Layer-2 Extensibility Contract:** HuMoCo Meta-Repo `docs/adrs/001-layer2-anchor-extensibility-hmnn.md`
-* **Archived v1 Prototype (`65,536` HRW shards / QUIC F2F mesh):** Preserved strictly in Git branch `v1-archive` for historical reference. Do **not** reintroduce the archived v1 BLAKE3 / `14/20` wire format.
+* **Implementation Specification:** [`docs/SPEC.md`](docs/SPEC.md)
+* **Architecture Blueprint (DE):** [`docs/HMNN_V2_BLUEPRINT.md`](docs/HMNN_V2_BLUEPRINT.md)
+* **Project Status:** [`STATUS.md`](STATUS.md) (`NODE-005`)
+* **Ecosystem Peers:** [`human-money-app`](https://github.com/Human-Money-Project/human-money-app) · [`human-money-core`](https://github.com/Human-Money-Project/human-money-core) · [`humoco-proto`](https://github.com/Human-Money-Project/humoco-proto) · [`humoco-sync`](https://github.com/Human-Money-Project/humoco-sync) · [`humoco-web-of-trust`](https://github.com/Human-Money-Project/humoco-web-of-trust)
+* **Archived v1 Prototype (`65,536` HRW shards / QUIC F2F mesh):** Preserved strictly on Git branch `v1-archive` for historical reference. Do **not** reintroduce the archived v1 BLAKE3 / `14/20` wire format.
+
+## License
+
+Dual-licensed under **MIT OR Apache-2.0** (see `crates/humoco-node/Cargo.toml` and `LICENSE`).
